@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Switcher · 局域网控制台</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --muted: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --sub: #64748b;
+      --primary: #0f172a;
+      --primary-fg: #ffffff;
+      --green: #10b981;
+      --green-bg: #ecfdf5;
+      --green-fg: #047857;
+      --amber: #f59e0b;
+      --amber-bg: #fffbeb;
+      --amber-fg: #b45309;
+      --red: #ef4444;
+      --red-bg: #fef2f2;
+      --red-fg: #b91c1c;
+    }
+    html.dark {
+      --bg: #030712;
+      --card: #0f172a;
+      --muted: #1e293b;
+      --border: #1e293b;
+      --text: #f8fafc;
+      --sub: #94a3b8;
+      --primary: #f8fafc;
+      --primary-fg: #0f172a;
+      --green-bg: rgba(16,185,129,.15);
+      --green-fg: #6ee7b7;
+      --amber-bg: rgba(245,158,11,.15);
+      --amber-fg: #fcd34d;
+      --red-bg: rgba(239,68,68,.15);
+      --red-fg: #fca5a5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1120px; margin: 0 auto; padding: 16px; }
+    .header {
+      position: sticky; top: 0; z-index: 20;
+      background: var(--card); border-bottom: 1px solid var(--border);
+    }
+    .header-inner {
+      max-width: 1120px; margin: 0 auto; padding: 12px 16px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo {
+      width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color: var(--primary-fg);
+      display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px;
+    }
+    h1 { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--muted); color: var(--sub); border: 1px solid var(--border); white-space: nowrap;
+    }
+    .badge.ok { background: var(--green-bg); color: var(--green-fg); border-color: transparent; }
+    .badge.warn { background: var(--amber-bg); color: var(--amber-fg); border-color: transparent; }
+    .badge.err { background: var(--red-bg); color: var(--red-fg); border-color: transparent; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sub); display: inline-block; }
+    .dot.ok { background: var(--green); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 12px; border-radius: 9px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      cursor: pointer; white-space: nowrap; transition: opacity .15s, background .15s;
+    }
+    .btn:hover { background: var(--muted); }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    .btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .btn.primary:hover { opacity: .9; background: var(--primary); }
+    .btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
+    .tabs {
+      display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px;
+      background: var(--muted); border: 1px solid var(--border); overflow-x: auto; max-width: 100%;
+    }
+    .tab {
+      border: none; background: transparent; color: var(--sub); font-size: 12px; font-weight: 600;
+      padding: 6px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+    }
+    .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+    .grid { display: grid; gap: 14px; }
+    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 16px; }
+    .provider-grid { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px;
+    }
+    .kpi-label { font-size: 11px; color: var(--sub); }
+    .kpi-val { font-size: 22px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .card-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .acc-item {
+      padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+      background: var(--bg); margin-bottom: 8px;
+    }
+    .acc-item.active { border-color: var(--green); }
+    .acc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .acc-name { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar-wrap { margin-top: 6px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); margin-bottom: 3px; }
+    .bar-bg { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width .25s; }
+    .bar-fill.ok { background: var(--green); }
+    .bar-fill.warn { background: var(--amber); }
+    .bar-fill.err { background: var(--red); }
+    .input, select {
+      width: 100%; padding: 8px 10px; border-radius: 9px; font-size: 13px;
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; z-index: 50;
+      background: var(--primary); color: var(--primary-fg);
+      padding: 10px 14px; border-radius: 10px; font-size: 12px; font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0,0,0,.22); display: none; max-width: 380px;
+    }
+    pre {
+      margin: 0; padding: 12px; border-radius: 10px; background: var(--muted);
+      border: 1px solid var(--border); font-size: 11px; overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .login-wrap {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .login-card { width: 100%; max-width: 400px; }
+    .muted { color: var(--sub); font-size: 12px; }
+    .hidden { display: none !important; }
+    .device-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px;
+      border-radius: 10px; border: 1px solid var(--border); background: var(--card);
+      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .device-chip.selected { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+  </style>
+</head>
+<body>
+  <div id="loginView" class="login-wrap hidden">
+    <div class="card login-card">
+      <div class="brand" style="margin-bottom: 12px;">
+        <div class="logo">AS</div>
+        <div>
+          <h1>Agent Switcher</h1>
+          <div class="muted">Docker 局域网同步与远程控制台</div>
+        </div>
+      </div>
+      <div style="margin-bottom: 10px;">
+        <label class="muted" style="display:block;margin-bottom:4px;">访问密钥（SYNC_TOKEN 或只读 READ_TOKEN）</label>
+        <input id="tokenInput" type="password" class="input" placeholder="输入 SYNC_TOKEN 拥有远程控制权限" />
+      </div>
+      <div id="loginErr" class="muted" style="color:var(--red);margin-bottom:10px;"></div>
+      <button id="loginBtn" class="btn primary" style="width:100%;">连接控制台</button>
+    </div>
+  </div>
+
+  <div id="appView" class="hidden">
+    <header class="header">
+      <div class="header-inner">
+        <div class="brand">
+          <div class="logo">AS</div>
+          <div>
+            <h1>Agent Switcher 控制台</h1>
+          </div>
+          <span id="srvVersion" class="badge">v--</span>
+          <span id="vaultRev" class="badge">云端 #0</span>
+        </div>
+        <div class="row">
+          <div class="tabs">
+            <button class="tab active" data-tab="overview">五平台总览</button>
+            <button class="tab" data-tab="control">局域网远程控制</button>
+            <button class="tab" data-tab="ha">Home Assistant API</button>
+          </div>
+          <button id="refreshBtn" class="btn">↻ 刷新</button>
+          <button id="themeBtn" class="btn">◐ 主题</button>
+          <button id="logoutBtn" class="btn">退出</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="grid kpi-grid">
+        <div class="card">
+          <div class="kpi-label">在线设备</div>
+          <div id="kpiDevices" class="kpi-val">0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">监控账号总数</div>
+          <div id="kpiAccounts" class="kpi-val">0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">最低剩余额度</div>
+          <div id="kpiLowest" class="kpi-val">--</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">低额度告警 (≤15%)</div>
+          <div id="kpiAlerts" class="kpi-val">0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label">最近状态更新</div>
+          <div id="kpiUpdated" class="kpi-val" style="font-size:14px;padding-top:6px;">--</div>
+        </div>
+      </div>
+
+      <!-- Tab 1: Overview -->
+      <section id="tab-overview">
+        <div class="card" style="margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between;">
+            <div class="row">
+              <span class="muted" style="font-weight:600;">快捷远程切号目标设备：</span>
+              <div id="quickDeviceChips" class="row"></div>
+            </div>
+            <label class="muted" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="quickForce" type="checkbox" /> 强制切换（关闭运行中客户端）
+            </label>
+          </div>
+        </div>
+        <div id="providersGrid" class="grid provider-grid"></div>
+      </section>
+
+      <!-- Tab 2: Remote Control -->
+      <section id="tab-control" class="hidden">
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-head">
+            <div class="card-title">向局域网设备下发远程指令</div>
+            <span class="muted">目标电脑开启同步且允许远程控制后 1~5 秒内自动执行</span>
+          </div>
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:12px;">
+            <div>
+              <label class="muted" style="display:block;margin-bottom:4px;">目标设备</label>
+              <select id="ctrlDevice"></select>
+            </div>
+            <div>
+              <label class="muted" style="display:block;margin-bottom:4px;">目标平台</label>
+              <select id="ctrlProvider">
+                <option value="codex">Codex</option>
+                <option value="antigravity">Antigravity</option>
+                <option value="workbuddy">WorkBuddy</option>
+                <option value="copilot">GitHub Copilot</option>
+                <option value="cursor">Cursor</option>
+              </select>
+            </div>
+            <div>
+              <label class="muted" style="display:block;margin-bottom:4px;">目标账号</label>
+              <select id="ctrlAccount"></select>
+            </div>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <label class="muted" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="ctrlForce" type="checkbox" /> 强制切换（关闭运行中客户端）
+            </label>
+            <div class="row">
+              <button id="btnSwitch" class="btn primary">远程切换账号</button>
+              <button id="btnRefreshProv" class="btn">远程刷新额度</button>
+              <button id="btnSyncNow" class="btn">远程合并同步</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">最近远程控制记录</div>
+            <span class="muted">每 5 秒自动更新执行回执</span>
+          </div>
+          <div id="commandsList"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Home Assistant -->
+      <section id="tab-ha" class="hidden">
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-head">
+            <div class="card-title">REST API 接口（Home Assistant / Node-RED / 外部设备）</div>
+            <button id="copyYamlBtn" class="btn primary sm">复制 Home Assistant YAML</button>
+          </div>
+          <div class="muted" style="margin-bottom:10px;">
+            支持请求头 <code>Authorization: Bearer &lt;TOKEN&gt;</code> 或 URL 参数 <code>?token=&lt;TOKEN&gt;</code>：
+          </div>
+          <pre id="haEndpoints" style="margin-bottom:12px;"></pre>
+          <pre id="haYaml">加载中...</pre>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title">多客户端刷新协调状态（防止重复请求浪费限额）</div>
+          </div>
+          <pre id="coordStatus">加载中...</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const TOKEN_KEY = "as_docker_sync_token";
+    const THEME_KEY = "as_docker_theme";
+    const PROVIDERS = [
+      { key: "codex", name: "Codex" },
+      { key: "antigravity", name: "Antigravity" },
+      { key: "workbuddy", name: "WorkBuddy" },
+      { key: "copilot", name: "GitHub Copilot" },
+      { key: "cursor", name: "Cursor" },
+    ];
+
+    let state = {
+      token: localStorage.getItem(TOKEN_KEY) || "",
+      activeTab: "overview",
+      selectedDevice: "",
+      summary: null,
+      telemetry: null,
+      devicesData: null,
+      coordStatus: null,
+      haYaml: "",
+    };
+
+    if (localStorage.getItem(THEME_KEY) === "dark" || (!localStorage.getItem(THEME_KEY) && matchMedia("(prefers-color-scheme: dark)").matches)) {
+      document.documentElement.classList.add("dark");
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = "none"; }, 3200);
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function relTime(ts) {
+      if (!ts) return "--";
+      const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+      if (diff < 15) return "刚刚";
+      if (diff < 60) return diff + "秒前";
+      if (diff < 3600) return Math.floor(diff / 60) + "分钟前";
+      return Math.floor(diff / 3600) + "小时前";
+    }
+
+    function barTone(pct) {
+      if (pct <= 10) return "err";
+      if (pct <= 30) return "warn";
+      return "ok";
+    }
+
+    async function api(path, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {}, {
+        Authorization: "Bearer " + state.token,
+      });
+      if (opts.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+      const res = await fetch(path, { ...opts, headers });
+      if (res.status === 401) throw new Error("unauthorized");
+      const ct = res.headers.get("content-type") || "";
+      const data = ct.includes("application/json") ? await res.json() : await res.text();
+      if (!res.ok) throw new Error((data && data.message) || (data && data.error) || ("HTTP " + res.status));
+      return data;
+    }
+
+    async function refreshAll(silent = false) {
+      try {
+        const [health, summary, telemetry, devicesData, coordStatus] = await Promise.all([
+          fetch("/health").then((r) => r.json()),
+          api("/api/v1/ha/summary"),
+          api("/api/v1/telemetry"),
+          api("/api/v1/coord/devices"),
+          api("/api/v1/coord/status"),
+        ]);
+        state.summary = summary;
+        state.telemetry = telemetry;
+        state.devicesData = devicesData;
+        state.coordStatus = coordStatus;
+
+        document.getElementById("srvVersion").textContent = "v" + (health.version || "--");
+        document.getElementById("vaultRev").textContent = "云端 #" + (health.revision || 0);
+
+        const devs = devicesData.devices || [];
+        if (!state.selectedDevice && devs.length > 0) {
+          state.selectedDevice = devs[0].deviceId;
+        }
+        renderAll();
+        if (!state.haYaml) {
+          state.haYaml = await api("/api/v1/ha/config-yaml");
+          renderHa();
+        }
+      } catch (err) {
+        if (err.message === "unauthorized") {
+          localStorage.removeItem(TOKEN_KEY);
+          state.token = "";
+          showLogin("密钥无效或已更改，请重新登录");
+          return;
+        }
+        if (!silent) showToast("刷新失败：" + err.message);
+      }
+    }
+
+    function renderAll() {
+      const s = state.summary || {};
+      document.getElementById("kpiDevices").textContent = s.onlineDevices ?? 0;
+      document.getElementById("kpiAccounts").textContent = s.totalAccounts ?? 0;
+      document.getElementById("kpiLowest").textContent =
+        typeof s.lowestBottleneckPct === "number" ? Math.round(s.lowestBottleneckPct) + "%" : "--";
+      document.getElementById("kpiAlerts").textContent = s.lowQuotaAlerts ?? 0;
+      document.getElementById("kpiUpdated").textContent = relTime(s.updatedAt);
+
+      renderQuickDevices();
+      renderProviders();
+      renderControl();
+      renderHa();
+    }
+
+    function renderQuickDevices() {
+      const wrap = document.getElementById("quickDeviceChips");
+      const devs = (state.devicesData && state.devicesData.devices) || [];
+      if (devs.length === 0) {
+        wrap.innerHTML = '<span class="muted">暂无在线设备（请先在客户端开启同步）</span>';
+        return;
+      }
+      wrap.innerHTML =
+        devs
+          .map(
+            (d) =>
+              `<button class="device-chip ${state.selectedDevice === d.deviceId ? "selected" : ""}" data-dev="${esc(d.deviceId)}">
+                <span class="dot ${d.online ? "ok" : ""}"></span>
+                <span>${esc(d.deviceName)}</span>
+                <span style="font-size:10px;opacity:.75;">${relTime(d.lastSeenAt)}</span>
+              </button>`
+          )
+          .join("") +
+        `<button class="device-chip ${state.selectedDevice === "all" ? "selected" : ""}" data-dev="all">全部在线设备</button>`;
+
+      wrap.querySelectorAll("[data-dev]").forEach((btn) => {
+        btn.onclick = () => {
+          state.selectedDevice = btn.getAttribute("data-dev");
+          document.getElementById("ctrlDevice").value = state.selectedDevice;
+          renderQuickDevices();
+        };
+      });
+    }
+
+    function renderProviders() {
+      const grid = document.getElementById("providersGrid");
+      const provs = (state.telemetry && state.telemetry.providers) || {};
+      grid.innerHTML = PROVIDERS.map(({ key, name }) => {
+        const snap = provs[key];
+        const accounts = (snap && snap.accounts) || [];
+        const updated = snap ? relTime(snap.updatedAt) : "未上报";
+        const body =
+          accounts.length === 0
+            ? '<div class="muted" style="padding:18px 0;text-align:center;">暂无上报账号</div>'
+            : accounts
+                .map((acc) => {
+                  const quotas = Array.isArray(acc.quotas) ? acc.quotas : [];
+                  const bars = quotas
+                    .slice(0, 3)
+                    .map((q) => {
+                      const pct = Math.max(0, Math.min(100, Math.round(q.remainingPct ?? 0)));
+                      return `<div class="bar-wrap">
+                        <div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${pct}%</span></div>
+                        <div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></div></div>
+                      </div>`;
+                    })
+                    .join("");
+                  const extraWb =
+                    key === "workbuddy" && typeof acc.availableCredits === "number"
+                      ? `<div class="muted" style="margin-top:4px;">可用积分：<b>${acc.availableCredits}</b>${acc.expiring7dCredits ? ` · 7天临期 ${acc.expiring7dCredits}` : ""}</div>`
+                      : "";
+                  return `<div class="acc-item ${acc.isActive ? "active" : ""}">
+                    <div class="acc-top">
+                      <div style="min-width:0;">
+                        <div class="acc-name">${esc(acc.name || acc.email || acc.id)}</div>
+                        <div class="row" style="gap:4px;margin-top:3px;">
+                          ${acc.isActive ? '<span class="badge ok">当前激活</span>' : ""}
+                          ${acc.planType ? `<span class="badge">${esc(acc.planType)}</span>` : ""}
+                          ${acc.subscriptionExpiresAt ? `<span class="badge">到期 ${esc(acc.subscriptionExpiresAt.slice(0, 10))}</span>` : ""}
+                        </div>
+                      </div>
+                      <button class="btn sm primary" data-switch-prov="${key}" data-switch-id="${esc(acc.id)}">切到此号</button>
+                    </div>
+                    ${bars}
+                    ${extraWb}
+                  </div>`;
+                })
+                .join("");
+
+        return `<div class="card">
+          <div class="card-head">
+            <div class="card-title">${name} <span class="badge">${accounts.length}</span></div>
+            <div class="row">
+              <span class="muted" style="font-size:11px;">${updated}</span>
+              <button class="btn sm" data-refresh-prov="${key}">↻ 远程刷新</button>
+            </div>
+          </div>
+          ${body}
+        </div>`;
+      }).join("");
+
+      grid.querySelectorAll("[data-switch-prov]").forEach((btn) => {
+        btn.onclick = () => {
+          const provider = btn.getAttribute("data-switch-prov");
+          const accountId = btn.getAttribute("data-switch-id");
+          const force = document.getElementById("quickForce").checked;
+          void sendRemoteCommand({ targetDeviceId: state.selectedDevice, action: "switch_account", provider, accountId, force });
+        };
+      });
+      grid.querySelectorAll("[data-refresh-prov]").forEach((btn) => {
+        btn.onclick = () => {
+          const provider = btn.getAttribute("data-refresh-prov");
+          void sendRemoteCommand({ targetDeviceId: state.selectedDevice, action: "refresh_all", provider });
+        };
+      });
+    }
+
+    function renderControl() {
+      const devs = (state.devicesData && state.devicesData.devices) || [];
+      const devSel = document.getElementById("ctrlDevice");
+      const prevDev = devSel.value || state.selectedDevice;
+      devSel.innerHTML =
+        devs.map((d) => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)} (${d.online ? "在线" : "离线"})</option>`).join("") +
+        '<option value="all">全部在线设备</option>';
+      if (prevDev) devSel.value = prevDev;
+
+      updateCtrlAccounts();
+
+      const cmds = (state.devicesData && state.devicesData.recentCommands) || [];
+      const list = document.getElementById("commandsList");
+      if (cmds.length === 0) {
+        list.innerHTML = '<div class="muted">暂无远程控制记录</div>';
+      } else {
+        list.innerHTML = cmds
+          .map((c) => {
+            const cls = c.status === "succeeded" ? "ok" : c.status === "failed" ? "err" : c.status === "pending" ? "warn" : "";
+            const label = c.status === "succeeded" ? "已执行" : c.status === "failed" ? "失败" : c.status === "pending" ? "等待执行" : "已过期";
+            return `<div class="acc-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+              <div style="min-width:0;">
+                <div style="font-size:12px;font-weight:700;">${esc(c.issuedBy)} → ${c.targetDeviceId === "all" ? "全部设备" : esc(c.targetDeviceId)} · ${esc(c.action)} ${esc(c.provider || "")}</div>
+                <div class="muted" style="font-size:11px;">${esc(c.resultMessage || (c.accountId ? "账号 " + c.accountId : ""))} · ${relTime(c.createdAt)}</div>
+              </div>
+              <span class="badge ${cls}">${label}</span>
+            </div>`;
+          })
+          .join("");
+      }
+    }
+
+    function updateCtrlAccounts() {
+      const prov = document.getElementById("ctrlProvider").value;
+      const accs = (state.devicesData && state.devicesData.accountsByProvider && state.devicesData.accountsByProvider[prov]) || [];
+      const sel = document.getElementById("ctrlAccount");
+      const prev = sel.value;
+      sel.innerHTML =
+        accs.length === 0
+          ? '<option value="">暂无已上报账号</option>'
+          : accs
+              .map(
+                (a) =>
+                  `<option value="${esc(a.id)}">${esc(a.name)}${typeof a.bottleneckPct === "number" ? " · 剩余 " + Math.round(a.bottleneckPct) + "%" : ""}${a.isActive ? " (当前)" : ""}</option>`
+              )
+              .join("");
+      if (prev && accs.some((a) => a.id === prev)) sel.value = prev;
+    }
+
+    function renderHa() {
+      const base = location.origin;
+      document.getElementById("haEndpoints").textContent = [
+        `汇总 JSON:     ${base}/api/v1/ha/summary`,
+        `传感器列表:    ${base}/api/v1/ha/sensors`,
+        `单平台详情:    ${base}/api/v1/providers/codex  (codex | antigravity | workbuddy | copilot | cursor)`,
+        `远程控制指令:  POST ${base}/api/v1/coord/command`,
+        `设备列表:      ${base}/api/v1/coord/devices`,
+      ].join("\n");
+      if (state.haYaml) document.getElementById("haYaml").textContent = state.haYaml;
+      if (state.coordStatus) document.getElementById("coordStatus").textContent = JSON.stringify(state.coordStatus, null, 2);
+    }
+
+    async function sendRemoteCommand(payload) {
+      if (!payload.targetDeviceId) {
+        showToast("请先选择一个在线目标设备");
+        return;
+      }
+      try {
+        await api("/api/v1/coord/command", {
+          method: "POST",
+          body: JSON.stringify({ ...payload, issuedBy: "Docker-Web" }),
+        });
+        showToast("已下发指令给 " + (payload.targetDeviceId === "all" ? "全部在线设备" : payload.targetDeviceId) + "，目标设备 1~5 秒内执行");
+        await refreshAll(true);
+      } catch (err) {
+        showToast("下发失败（只读 READ_TOKEN 无法控制）：" + err.message);
+      }
+    }
+
+    function showLogin(errMsg = "") {
+      document.getElementById("loginView").classList.remove("hidden");
+      document.getElementById("appView").classList.add("hidden");
+      document.getElementById("loginErr").textContent = errMsg;
+    }
+
+    function showApp() {
+      document.getElementById("loginView").classList.add("hidden");
+      document.getElementById("appView").classList.remove("hidden");
+    }
+
+    document.getElementById("loginBtn").onclick = async () => {
+      const token = document.getElementById("tokenInput").value.trim();
+      if (!token) { document.getElementById("loginErr").textContent = "请输入密钥"; return; }
+      state.token = token;
+      try {
+        await api("/api/v1/ha/summary");
+        localStorage.setItem(TOKEN_KEY, token);
+        showApp();
+        await refreshAll();
+      } catch (err) {
+        document.getElementById("loginErr").textContent = "认证失败：密钥不正确";
+      }
+    };
+    document.getElementById("tokenInput").onkeydown = (e) => { if (e.key === "Enter") document.getElementById("loginBtn").click(); };
+    document.getElementById("logoutBtn").onclick = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      state.token = "";
+      showLogin();
+    };
+    document.getElementById("themeBtn").onclick = () => {
+      const dark = document.documentElement.classList.toggle("dark");
+      localStorage.setItem(THEME_KEY, dark ? "dark" : "light");
+    };
+    document.getElementById("refreshBtn").onclick = () => void refreshAll();
+    document.getElementById("ctrlProvider").onchange = updateCtrlAccounts;
+    document.getElementById("btnSwitch").onclick = () =>
+      void sendRemoteCommand({
+        targetDeviceId: document.getElementById("ctrlDevice").value,
+        action: "switch_account",
+        provider: document.getElementById("ctrlProvider").value,
+        accountId: document.getElementById("ctrlAccount").value,
+        force: document.getElementById("ctrlForce").checked,
+      });
+    document.getElementById("btnRefreshProv").onclick = () =>
+      void sendRemoteCommand({
+        targetDeviceId: document.getElementById("ctrlDevice").value,
+        action: "refresh_all",
+        provider: document.getElementById("ctrlProvider").value,
+      });
+    document.getElementById("btnSyncNow").onclick = () =>
+      void sendRemoteCommand({
+        targetDeviceId: document.getElementById("ctrlDevice").value,
+        action: "sync_now",
+      });
+    document.getElementById("copyYamlBtn").onclick = () => {
+      navigator.clipboard?.writeText(state.haYaml || "");
+      showToast("已复制 Home Assistant YAML 配置");
+    };
+
+    document.querySelectorAll(".tab").forEach((t) => {
+      t.onclick = () => {
+        state.activeTab = t.getAttribute("data-tab");
+        document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
+        ["overview", "control", "ha"].forEach((id) => {
+          document.getElementById("tab-" + id).classList.toggle("hidden", id !== state.activeTab);
+        });
+      };
+    });
+
+    if (state.token) {
+      showApp();
+      void refreshAll();
+    } else {
+      showLogin();
+    }
+    setInterval(() => {
+      if (state.token) void refreshAll(true);
+    }, 5000);
+  </script>
+</body>
+</html>
