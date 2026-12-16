@@ -1,0 +1,261 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag'
+        required: true
+        default: 'v0.2.27'
+        type: string
+      targets:
+        description: 'Target platforms'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - macos-arm64
+          - macos-all
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+      tag: ${{ steps.set-matrix.outputs.tag }}
+    steps:
+      - name: Select targets
+        id: set-matrix
+        shell: bash
+        run: |
+          MODE="${{ github.event_name == 'push' && 'all' || inputs.targets }}"
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          if [ "$MODE" = "macos-arm64" ]; then
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"}]}'
+          elif [ "$MODE" = "macos-all" ]; then
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin","updater_key":"darwin-x86_64"}]}'
+          else
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin","updater_key":"darwin-x86_64"},{"id":"windows-x64","platform":"windows-latest","target":"x86_64-pc-windows-msvc","updater_key":"windows-x86_64"},{"id":"linux-x64","platform":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","updater_key":"linux-x86_64"}]}'
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri bundle (${{ matrix.id }})
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ "${{ matrix.id }}" = "windows-x64" ]; then
+            pnpm tauri:win build --target ${{ matrix.target }}
+          else
+            pnpm tauri build --target ${{ matrix.target }}
+          fi
+
+      - name: Collect release and signed updater artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets updater-meta
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          VER="$(node -p "require('./package.json').version")"
+          UPDATER_ASSET=""
+          UPDATER_SIG=""
+
+          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
+            ARCH_LABEL="aarch64"
+            if [ "${{ matrix.id }}" = "macos-x64" ]; then ARCH_LABEL="x64"; fi
+
+            DMG_FILE="$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+            if [ -n "$DMG_FILE" ]; then
+              cp "$DMG_FILE" "release-assets/Agent-Switcher_${VER}_${ARCH_LABEL}.dmg"
+            fi
+
+            if [ -d "$BUNDLE_DIR/macos/Agent Switcher.app" ]; then
+              (cd "$BUNDLE_DIR/macos" && zip -r -y "$GITHUB_WORKSPACE/release-assets/Agent-Switcher_${VER}_${ARCH_LABEL}.app.zip" "Agent Switcher.app")
+            fi
+
+            TAR_FILE="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app.tar.gz' | head -n 1 || true)"
+            SIG_FILE="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app.tar.gz.sig' | head -n 1 || true)"
+            if [ -n "$TAR_FILE" ] && [ -n "$SIG_FILE" ]; then
+              UPDATER_ASSET="Agent-Switcher_${VER}_${ARCH_LABEL}.app.tar.gz"
+              cp "$TAR_FILE" "release-assets/${UPDATER_ASSET}"
+              cp "$SIG_FILE" "release-assets/${UPDATER_ASSET}.sig"
+              UPDATER_SIG="$(cat "$SIG_FILE")"
+            fi
+          elif [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            NSIS_FILE="$(find "$BUNDLE_DIR/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1 || true)"
+            NSIS_SIG="$(find "$BUNDLE_DIR/nsis" -maxdepth 1 -name '*-setup.exe.sig' | head -n 1 || true)"
+            if [ -n "$NSIS_FILE" ]; then
+              UPDATER_ASSET="Agent-Switcher_${VER}_x64-setup.exe"
+              cp "$NSIS_FILE" "release-assets/${UPDATER_ASSET}"
+              if [ -n "$NSIS_SIG" ]; then
+                cp "$NSIS_SIG" "release-assets/${UPDATER_ASSET}.sig"
+                UPDATER_SIG="$(cat "$NSIS_SIG")"
+              fi
+            fi
+
+            MSI_FILE="$(find "$BUNDLE_DIR/msi" -maxdepth 1 -name '*.msi' | head -n 1 || true)"
+            if [ -n "$MSI_FILE" ]; then
+              cp "$MSI_FILE" "release-assets/Agent-Switcher_${VER}_x64.msi"
+            fi
+          else
+            DEB_FILE="$(find "$BUNDLE_DIR/deb" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
+            if [ -n "$DEB_FILE" ]; then
+              cp "$DEB_FILE" "release-assets/Agent-Switcher_${VER}_amd64.deb"
+            fi
+
+            APPIMAGE_FILE="$(find "$BUNDLE_DIR/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1 || true)"
+            APPIMAGE_SIG="$(find "$BUNDLE_DIR/appimage" -maxdepth 1 -name '*.AppImage.sig' | head -n 1 || true)"
+            if [ -n "$APPIMAGE_FILE" ]; then
+              UPDATER_ASSET="Agent-Switcher_${VER}_amd64.AppImage"
+              cp "$APPIMAGE_FILE" "release-assets/${UPDATER_ASSET}"
+              if [ -n "$APPIMAGE_SIG" ]; then
+                cp "$APPIMAGE_SIG" "release-assets/${UPDATER_ASSET}.sig"
+                UPDATER_SIG="$(cat "$APPIMAGE_SIG")"
+              fi
+            fi
+          fi
+
+          if [ -n "$UPDATER_ASSET" ] && [ -n "$UPDATER_SIG" ]; then
+            UPDATER_ASSET="$UPDATER_ASSET" UPDATER_SIG="$UPDATER_SIG" node -e '
+              const fs = require("fs");
+              const meta = {
+                updaterKey: process.env.UPDATER_KEY,
+                assetName: process.env.UPDATER_ASSET,
+                signature: process.env.UPDATER_SIG.trim()
+              };
+              fs.writeFileSync("updater-meta/" + meta.updaterKey + ".json", JSON.stringify(meta, null, 2));
+            '
+          fi
+          ls -lh release-assets updater-meta
+        env:
+          UPDATER_KEY: ${{ matrix.updater_key }}
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-switcher-${{ matrix.id }}
+          path: release-assets/*
+
+      - name: Upload updater signature metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: updater-meta-${{ matrix.id }}
+          path: updater-meta/*
+          if-no-files-found: ignore
+
+      - name: Attach assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes "" || true
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
+
+  publish-updater-manifest:
+    needs: [plan, build]
+    if: always() && needs.build.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download updater signature metadata
+        uses: actions/download-artifact@v4
+        with:
+          pattern: updater-meta-*
+          path: all-updater-meta
+          merge-multiple: true
+
+      - name: Generate and upload latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VER="$(node -p "require('./package.json').version")"
+          VER="$VER" node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = "all-updater-meta";
+            const platforms = {};
+            if (fs.existsSync(dir)) {
+              for (const file of fs.readdirSync(dir)) {
+                if (!file.endsWith(".json")) continue;
+                const entry = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
+                if (entry.updaterKey && entry.assetName && entry.signature) {
+                  platforms[entry.updaterKey] = {
+                    signature: entry.signature,
+                    url: `https://github.com/${process.env.REPO}/releases/download/${process.env.TAG}/${entry.assetName}`
+                  };
+                }
+              }
+            }
+            const manifest = {
+              version: process.env.VER,
+              notes: "",
+              pub_date: new Date().toISOString(),
+              platforms
+            };
+            fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2));
+            console.log(JSON.stringify(manifest, null, 2));
+          '
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes ""
+          fi
+          gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --latest --notes ""

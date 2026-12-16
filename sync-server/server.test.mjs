@@ -1,0 +1,345 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createSyncServer } from "./server.mjs";
+
+async function startTestServer(opts = {}) {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "as-sync-test-"));
+  const server = createSyncServer({
+    dataDir: tmpDir,
+    syncToken: opts.syncToken ?? "test-secret-token-123",
+    readToken: opts.readToken ?? "readonly-ha-token-456",
+    maxHistory: opts.maxHistory ?? 3,
+    coordMinIntervalSecs: opts.coordMinIntervalSecs ?? 60,
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  return {
+    baseUrl,
+    tmpDir,
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function makeEnvelope(label) {
+  return {
+    v: 1,
+    alg: "xchacha20poly1305-pbkdf2-sha256-zlib",
+    salt: Buffer.from(`salt-${label}`).toString("base64"),
+    nonce: Buffer.from(`nonce-${label}`).toString("base64"),
+    ciphertext: Buffer.from(`cipher-${label}`).toString("base64"),
+  };
+}
+
+test("sync-server health, auth, push/pull, conflict 409, force overwrite, and history pruning", async () => {
+  const ctx = await startTestServer({ maxHistory: 2 });
+  const authHeaders = {
+    Authorization: "Bearer test-secret-token-123",
+    "Content-Type": "application/json",
+  };
+
+  try {
+    const healthRes = await fetch(`${ctx.baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+    assert.equal(health.hasVault, false);
+    assert.equal(health.revision, 0);
+
+    const unauthRes = await fetch(`${ctx.baseUrl}/api/v1/vault/meta`);
+    assert.equal(unauthRes.status, 401);
+
+    // Read-only token must NOT access encrypted vault!
+    const readOnVault = await fetch(`${ctx.baseUrl}/api/v1/vault/meta`, {
+      headers: { Authorization: "Bearer readonly-ha-token-456" },
+    });
+    assert.equal(readOnVault.status, 401);
+
+    const meta0 = await (await fetch(`${ctx.baseUrl}/api/v1/vault/meta`, { headers: authHeaders })).json();
+    assert.equal(meta0.exists, false);
+
+    const put1Res = await fetch(`${ctx.baseUrl}/api/v1/vault`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRevision: 0,
+        updatedBy: "pc-alpha",
+        payload: makeEnvelope("rev1"),
+      }),
+    });
+    assert.equal(put1Res.status, 200);
+    assert.equal((await put1Res.json()).revision, 1);
+
+    const conflictRes = await fetch(`${ctx.baseUrl}/api/v1/vault`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRevision: 0,
+        updatedBy: "pc-beta",
+        payload: makeEnvelope("conflict"),
+      }),
+    });
+    assert.equal(conflictRes.status, 409);
+
+    const put2Res = await fetch(`${ctx.baseUrl}/api/v1/vault`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRevision: 0,
+        force: true,
+        updatedBy: "pc-beta",
+        payload: makeEnvelope("rev2"),
+      }),
+    });
+    assert.equal(put2Res.status, 200);
+    assert.equal((await put2Res.json()).revision, 2);
+
+    const put3Res = await fetch(`${ctx.baseUrl}/api/v1/vault`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        expectedRevision: 2,
+        updatedBy: "pc-gamma",
+        payload: makeEnvelope("rev3"),
+      }),
+    });
+    assert.equal(put3Res.status, 200);
+    assert.equal((await put3Res.json()).revision, 3);
+
+    const hist = await (
+      await fetch(`${ctx.baseUrl}/api/v1/vault/history`, { headers: authHeaders })
+    ).json();
+    assert.deepEqual(
+      hist.history.map((h) => h.revision),
+      [3, 2]
+    );
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("multi-client refresh coordination deduplicates refreshes and serves Home Assistant API", async () => {
+  const ctx = await startTestServer({ coordMinIntervalSecs: 120 });
+  const writeHeaders = {
+    Authorization: "Bearer test-secret-token-123",
+    "Content-Type": "application/json",
+  };
+  const haHeaders = {
+    Authorization: "Bearer readonly-ha-token-456",
+  };
+
+  try {
+    // 1. Device A claims refresh lease for copilot
+    const claimA = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/claim-refresh`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          provider: "copilot",
+          scope: "all",
+          deviceId: "pc-a",
+          deviceName: "Work-PC",
+          ttlSecs: 45,
+          minIntervalSecs: 120,
+        }),
+      })
+    ).json();
+    assert.equal(claimA.granted, true);
+    assert.ok(claimA.leaseId);
+
+    // 2. Device B tries to refresh copilot simultaneously -> denied with in_flight
+    const claimB = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/claim-refresh`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          provider: "copilot",
+          scope: "all",
+          deviceId: "pc-b",
+          deviceName: "MacBook",
+        }),
+      })
+    ).json();
+    assert.equal(claimB.granted, false);
+    assert.equal(claimB.reason, "in_flight");
+    assert.equal(claimB.holder, "Work-PC");
+
+    // 3. Device A completes refresh and uploads non-secret telemetry
+    const completeA = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/complete-refresh`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          provider: "copilot",
+          scope: "all",
+          deviceId: "pc-a",
+          deviceName: "Work-PC",
+          leaseId: claimA.leaseId,
+          snapshot: {
+            accounts: [
+              {
+                id: "gh-1",
+                name: "octocat",
+                email: "octo@github.com",
+                planType: "copilot_pro",
+                isActive: true,
+                status: "ok",
+                bottleneckPct: 76,
+                quotas: [
+                  { id: "premium", label: "Premium", remainingPct: 76 },
+                  { id: "chat", label: "Chat", remainingPct: 100 },
+                ],
+              },
+            ],
+          },
+        }),
+      })
+    ).json();
+    assert.equal(completeA.ok, true);
+
+    // 4. Device B asks again -> denied with fresh_cache AND receives cachedProvider!
+    const claimB2 = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/claim-refresh`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          provider: "copilot",
+          scope: "all",
+          deviceId: "pc-b",
+          deviceName: "MacBook",
+          minIntervalSecs: 120,
+        }),
+      })
+    ).json();
+    assert.equal(claimB2.granted, false);
+    assert.equal(claimB2.reason, "fresh_cache");
+    assert.equal(claimB2.cachedProvider.bottleneckPct, 76);
+
+    // 5. Device B reports cursor & workbuddy telemetry
+    const rep = await (
+      await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          deviceId: "pc-b",
+          deviceName: "MacBook",
+          providers: {
+            cursor: {
+              accounts: [
+                {
+                  id: "cur-1",
+                  name: "dev@cursor.sh",
+                  planType: "pro",
+                  isActive: true,
+                  status: "ok",
+                  bottleneckPct: 42,
+                  onDemandUsed: 1.5,
+                  quotas: [{ id: "plan", label: "Plan", remainingPct: 42 }],
+                },
+              ],
+            },
+            workbuddy: {
+              accounts: [
+                {
+                  id: "wb-1",
+                  name: "wb-user",
+                  isActive: true,
+                  status: "ok",
+                  availableCredits: 880,
+                  expiring7dCredits: 120,
+                },
+              ],
+            },
+          },
+        }),
+      })
+    ).json();
+    assert.equal(rep.ok, true);
+
+    // 6. Home Assistant reads /api/v1/ha/summary using READ_TOKEN (Bearer and ?token=)
+    const haSummary = await (
+      await fetch(`${ctx.baseUrl}/api/v1/ha/summary`, { headers: haHeaders })
+    ).json();
+    assert.equal(haSummary.ok, true);
+    assert.equal(haSummary.onlineDevices, 2);
+    assert.equal(haSummary.totalAccounts, 3);
+    assert.equal(haSummary.lowestBottleneckPct, 42);
+    assert.equal(haSummary.copilot.premiumPct, 76);
+    assert.equal(haSummary.cursor.planPct, 42);
+    assert.equal(haSummary.cursor.onDemandUsed, 1.5);
+    assert.equal(haSummary.workbuddy.availableCredits, 880);
+    assert.equal(haSummary.workbuddy.expiring7dCredits, 120);
+
+    // Query-param token auth for Home Assistant / IoT
+    const haSensorsRes = await fetch(
+      `${ctx.baseUrl}/api/v1/ha/sensors?token=readonly-ha-token-456`
+    );
+    assert.equal(haSensorsRes.status, 200);
+    const haSensors = await haSensorsRes.json();
+    assert.ok(haSensors.sensors.length >= 6);
+
+    const yamlRes = await fetch(
+      `${ctx.baseUrl}/api/v1/ha/config-yaml?token=readonly-ha-token-456`
+    );
+    assert.equal(yamlRes.status, 200);
+    const yamlText = await yamlRes.text();
+    assert.ok(yamlText.includes("/api/v1/ha/summary"));
+    assert.ok(yamlText.includes("agent_switcher_copilot_quota"));
+    assert.ok(yamlText.includes("agent_switcher_cursor_quota"));
+
+    // 7. Remote control command queue: PC-A instructs PC-B to switch Codex account
+    const cmdRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/command`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          targetDeviceId: "pc-b",
+          action: "switch_account",
+          provider: "codex",
+          accountId: "acc-42",
+          issuedBy: "Work-PC",
+        }),
+      })
+    ).json();
+    assert.equal(cmdRes.ok, true);
+    assert.equal(cmdRes.command.status, "pending");
+
+    const pollB = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/commands?deviceId=pc-b&deviceName=MacBook`, {
+        headers: writeHeaders,
+      })
+    ).json();
+    assert.equal(pollB.commands.length, 1);
+    assert.equal(pollB.commands[0].accountId, "acc-42");
+
+    const ackB = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/commands/${cmdRes.command.id}/ack`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          deviceId: "pc-b",
+          status: "succeeded",
+          message: "Switched Codex to acc-42",
+        }),
+      })
+    ).json();
+    assert.equal(ackB.command.status, "succeeded");
+
+    const devicesRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/coord/devices`, { headers: haHeaders })
+    ).json();
+    assert.equal(devicesRes.ok, true);
+    assert.ok(devicesRes.devices.some((d) => d.deviceId === "pc-b" && d.online));
+    assert.equal(devicesRes.recentCommands[0].status, "succeeded");
+  } finally {
+    await ctx.close();
+  }
+});

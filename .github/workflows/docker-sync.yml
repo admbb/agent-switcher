@@ -1,0 +1,104 @@
+name: Docker Sync Server
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_name:
+        description: Docker Hub repository name
+        required: false
+        default: agent-switcher-sync
+      tag:
+        description: Extra image tag
+        required: false
+        default: v0.2.27
+  push:
+    branches:
+      - main
+    paths:
+      - sync-server/**
+      - .github/workflows/docker-sync.yml
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run sync-server tests
+        run: node --test sync-server/server.test.mjs
+
+      - name: Prepare lowercase image tags
+        id: meta
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          IMAGE_NAME: ${{ inputs.image_name || 'agent-switcher-sync' }}
+          EXTRA_TAG: ${{ inputs.tag || 'v0.2.27' }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ]; then
+            echo "DOCKERHUB_USERNAME secret is empty" >&2
+            exit 1
+          fi
+          repo="$(printf '%s/%s' "$DOCKERHUB_USERNAME" "$IMAGE_NAME" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "tags<<EOF"
+            echo "${repo}:latest"
+            if [ -n "$EXTRA_TAG" ] && [ "$EXTRA_TAG" != "latest" ]; then
+              echo "${repo}:${EXTRA_TAG}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Smoke test root-owned /data bind mount
+        run: |
+          docker build -t sync-server-smoke:test ./sync-server
+          sudo mkdir -p /tmp/sync-smoke-data
+          sudo chown root:root /tmp/sync-smoke-data
+          sudo chmod 755 /tmp/sync-smoke-data
+          docker run -d --name sync-smoke -p 18787:8787 -e SYNC_TOKEN=smoke-secret -v /tmp/sync-smoke-data:/data sync-server-smoke:test
+          trap 'docker logs sync-smoke || true; docker rm -f sync-smoke >/dev/null 2>&1 || true; sudo rm -rf /tmp/sync-smoke-data' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18787/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS -X PUT http://127.0.0.1:18787/api/v1/vault \
+            -H "Authorization: Bearer smoke-secret" \
+            -H "Content-Type: application/json" \
+            -d '{"expectedRevision":0,"updatedBy":"ci-smoke","payload":{"v":1,"alg":"test","salt":"c2FsdA==","nonce":"bm9uY2U=","ciphertext":"Y2lwaGVy"}}' | grep -q '"revision":1'
+          curl -fsS -X POST http://127.0.0.1:18787/api/v1/coord/claim-refresh \
+            -H "Authorization: Bearer smoke-secret" \
+            -H "Content-Type: application/json" \
+            -d '{"provider":"copilot","scope":"all","deviceId":"ci-1"}' | grep -q '"granted":true'
+          curl -fsS http://127.0.0.1:18787/api/v1/ha/summary \
+            -H "Authorization: Bearer smoke-secret" | grep -q '"ok":true'
+          echo "Bind-mount write, coordinator, and Home Assistant API smoke tests passed!"
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./sync-server
+          file: ./sync-server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

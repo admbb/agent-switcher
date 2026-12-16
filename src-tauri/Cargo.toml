@@ -1,0 +1,74 @@
+[package]
+name = "agent-switcher"
+version = "0.2.27"
+description = "agent-switcher"
+authors = ["agent-switcher"]
+edition = "2021"
+default-run = "agent-switcher"
+
+[lib]
+name = "agent_switcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[workspace]
+members = [".", "crates/am-core", "crates/wb-switch-core"]
+resolver = "2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+am-core = { path = "crates/am-core" }
+wb-switch-core = { path = "crates/wb-switch-core" }
+async-trait = "0.1"
+notify = "6"
+tauri = { version = "2.10", features = ["tray-icon", "macos-private-api"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2.6"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+dirs = "6"
+tiny_http = "0.12"
+webbrowser = "1"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.9"
+thiserror = "2"
+anyhow = "1"
+urlencoding = "2"
+futures = "0.3"
+url = "2"
+flate2 = "1"
+chacha20poly1305 = "0.10"
+pbkdf2 = "0.12"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[patch.crates-io]
+# Temporary backport of tray-icon PR #365: macOS 27 can swallow left-clicks while an NSMenu stays attached.
+# Remove this entry and vendor/tray-icon-0.21.3 once Tauri resolves to tray-icon >= 0.25.1 (or another release containing that fix), then refresh Cargo.lock.
+tray-icon = { path = "vendor/tray-icon-0.21.3" }
