@@ -1,0 +1,1156 @@
+import http from "node:http";
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SERVICE_VERSION = "2.0.0";
+const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
+
+function parsePositiveInt(raw, fallback) {
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function nowSec() {
+  return Math.floor(Date.now() / 1000);
+}
+
+function sha256Hex(input) {
+  return crypto.createHash("sha256").update(input).digest("hex");
+}
+
+function timingSafeTokenMatch(provided, expected) {
+  if (!provided || !expected) return false;
+  const a = crypto.createHash("sha256").update(String(provided)).digest();
+  const b = crypto.createHash("sha256").update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function atomicWriteJson(filePath, data) {
+  const dir = path.dirname(filePath);
+  await fs.mkdir(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(filePath)}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  );
+  const text = JSON.stringify(data, null, 2);
+  await fs.writeFile(tmpPath, text, { encoding: "utf8", mode: 0o600 });
+  await fs.rename(tmpPath, filePath);
+}
+
+async function readJsonIfExists(filePath) {
+  try {
+    const text = await fs.readFile(filePath, "utf8");
+    return JSON.parse(text);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload),
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+  });
+  res.end(payload);
+}
+
+function sendText(res, status, text, contentType = "text/plain; charset=utf-8") {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Content-Length": Buffer.byteLength(text),
+    "Cache-Control": "no-store",
+    "Access-Control-Allow-Origin": "*",
+  });
+  res.end(text);
+}
+
+function readRequestBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        const err = new Error(`Request body exceeds limit (${maxBytes} bytes)`);
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (!aborted) {
+        resolve(Buffer.concat(chunks).toString("utf8"));
+      }
+    });
+
+    req.on("error", (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
+function validateEnvelope(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return "payload must be an encrypted envelope object";
+  }
+  if (typeof payload.v !== "number" || payload.v < 1) {
+    return "payload.v must be a positive number";
+  }
+  if (typeof payload.alg !== "string" || !payload.alg.trim()) {
+    return "payload.alg is required";
+  }
+  if (typeof payload.salt !== "string" || !payload.salt.trim()) {
+    return "payload.salt is required";
+  }
+  if (typeof payload.nonce !== "string" || !payload.nonce.trim()) {
+    return "payload.nonce is required";
+  }
+  if (typeof payload.ciphertext !== "string" || !payload.ciphertext.trim()) {
+    return "payload.ciphertext is required";
+  }
+  return null;
+}
+
+function emptyTelemetry() {
+  return {
+    version: 1,
+    updatedAt: null,
+    providers: {},
+    devices: {},
+    lastRefreshByScope: {},
+  };
+}
+
+function sanitizeTelemetryAccount(acc) {
+  if (!acc || typeof acc !== "object") return null;
+  const id = String(acc.id ?? "").trim();
+  if (!id) return null;
+
+  const quotas = Array.isArray(acc.quotas)
+    ? acc.quotas
+        .filter((q) => q && typeof q === "object")
+        .map((q) => ({
+          id: String(q.id ?? ""),
+          label: String(q.label ?? ""),
+          remainingPct:
+            typeof q.remainingPct === "number" && Number.isFinite(q.remainingPct)
+              ? Math.max(0, Math.min(100, Math.round(q.remainingPct * 10) / 10))
+              : null,
+          resetAt: typeof q.resetAt === "number" ? q.resetAt : null,
+        }))
+    : [];
+
+  return {
+    id,
+    name: String(acc.name ?? id).slice(0, 128),
+    email: acc.email ? String(acc.email).slice(0, 160) : null,
+    planType: acc.planType ? String(acc.planType).slice(0, 64) : null,
+    isActive: Boolean(acc.isActive),
+    status: String(acc.status ?? "ok").slice(0, 32),
+    bottleneckPct:
+      typeof acc.bottleneckPct === "number" && Number.isFinite(acc.bottleneckPct)
+        ? Math.max(0, Math.min(100, Math.round(acc.bottleneckPct * 10) / 10))
+        : null,
+    quotas,
+    availableCredits:
+      typeof acc.availableCredits === "number" && Number.isFinite(acc.availableCredits)
+        ? acc.availableCredits
+        : null,
+    expiring7dCredits:
+      typeof acc.expiring7dCredits === "number" && Number.isFinite(acc.expiring7dCredits)
+        ? acc.expiring7dCredits
+        : null,
+    onDemandUsed:
+      typeof acc.onDemandUsed === "number" && Number.isFinite(acc.onDemandUsed)
+        ? acc.onDemandUsed
+        : null,
+    subscriptionExpiresAt: acc.subscriptionExpiresAt
+      ? String(acc.subscriptionExpiresAt).slice(0, 64)
+      : null,
+    updatedAt:
+      typeof acc.updatedAt === "number" && Number.isFinite(acc.updatedAt)
+        ? acc.updatedAt
+        : nowSec(),
+  };
+}
+
+function normalizeProviderSnapshot(providerKey, raw, deviceName) {
+  const ts =
+    typeof raw?.updatedAt === "number" && Number.isFinite(raw.updatedAt)
+      ? raw.updatedAt
+      : nowSec();
+  const accounts = Array.isArray(raw?.accounts)
+    ? raw.accounts.map(sanitizeTelemetryAccount).filter(Boolean)
+    : [];
+
+  const active = accounts.find((a) => a.isActive) || accounts[0] || null;
+  const healthyCount = accounts.filter(
+    (a) => a.status !== "forbidden" && a.status !== "expired" && a.status !== "error"
+  ).length;
+  const lowQuotaCount = accounts.filter(
+    (a) => typeof a.bottleneckPct === "number" && a.bottleneckPct <= 15
+  ).length;
+
+  const availableCredits =
+    typeof raw?.availableCredits === "number"
+      ? raw.availableCredits
+      : accounts.reduce((sum, a) => sum + (a.availableCredits ?? 0), 0);
+  const expiring7dCredits =
+    typeof raw?.expiring7dCredits === "number"
+      ? raw.expiring7dCredits
+      : accounts.reduce((sum, a) => sum + (a.expiring7dCredits ?? 0), 0);
+
+  return {
+    provider: providerKey,
+    updatedAt: ts,
+    updatedBy: deviceName || raw?.updatedBy || "unknown",
+    accountCount: accounts.length,
+    healthyCount,
+    lowQuotaCount,
+    activeAccountId: active?.id ?? null,
+    activeAccountName: active?.name ?? null,
+    activeAccountEmail: active?.email ?? null,
+    activePlanType: active?.planType ?? null,
+    activeStatus: active?.status ?? (accounts.length > 0 ? "ok" : "empty"),
+    bottleneckPct:
+      typeof raw?.bottleneckPct === "number" && Number.isFinite(raw.bottleneckPct)
+        ? raw.bottleneckPct
+        : active?.bottleneckPct ?? null,
+    availableCredits: providerKey === "workbuddy" ? availableCredits : null,
+    expiring7dCredits: providerKey === "workbuddy" ? expiring7dCredits : null,
+    accounts,
+  };
+}
+
+function mergeProviderTelemetry(existing, incoming) {
+  if (!existing) return incoming;
+  const byId = new Map();
+  for (const acc of existing.accounts || []) {
+    byId.set(acc.id, acc);
+  }
+  for (const acc of incoming.accounts || []) {
+    const prev = byId.get(acc.id);
+    // Keep fresher quota readings when merging from multiple devices
+    if (!prev || (acc.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
+      byId.set(acc.id, acc);
+    } else if (acc.quotas.length > 0 && prev.quotas.length === 0) {
+      byId.set(acc.id, acc);
+    }
+  }
+  const mergedAccounts = Array.from(byId.values());
+  return normalizeProviderSnapshot(
+    incoming.provider,
+    {
+      ...incoming,
+      accounts: mergedAccounts,
+      updatedAt: Math.max(existing.updatedAt || 0, incoming.updatedAt || 0),
+    },
+    incoming.updatedBy
+  );
+}
+
+function findQuotaPct(providerSnap, patterns) {
+  const active =
+    providerSnap?.accounts?.find((a) => a.isActive) || providerSnap?.accounts?.[0];
+  if (!active || !Array.isArray(active.quotas)) return null;
+  for (const pat of patterns) {
+    const hit = active.quotas.find(
+      (q) =>
+        String(q.id || "").toLowerCase().includes(pat) ||
+        String(q.label || "").toLowerCase().includes(pat)
+    );
+    if (hit && typeof hit.remainingPct === "number") return hit.remainingPct;
+  }
+  return null;
+}
+
+function buildHaSummary(telemetry, onlineWindowSecs = 900) {
+  const now = nowSec();
+  const devices = telemetry.devices || {};
+  const onlineDevices = Object.values(devices).filter(
+    (d) => now - (d.lastSeenAt || 0) <= onlineWindowSecs
+  );
+
+  const providerSummaries = {};
+  let totalAccounts = 0;
+  let lowQuotaAlerts = 0;
+  let lowestBottleneckPct = null;
+
+  for (const key of SUPPORTED_PROVIDERS) {
+    const snap = telemetry.providers?.[key];
+    if (!snap) {
+      providerSummaries[key] = {
+        accounts: 0,
+        healthyAccounts: 0,
+        lowQuotaAccounts: 0,
+        active: null,
+        plan: null,
+        status: "empty",
+        bottleneckPct: null,
+        updatedAt: null,
+        updatedBy: null,
+      };
+      continue;
+    }
+
+    totalAccounts += snap.accountCount || 0;
+    lowQuotaAlerts += snap.lowQuotaCount || 0;
+    if (typeof snap.bottleneckPct === "number") {
+      lowestBottleneckPct =
+        lowestBottleneckPct === null
+          ? snap.bottleneckPct
+          : Math.min(lowestBottleneckPct, snap.bottleneckPct);
+    }
+
+    const base = {
+      accounts: snap.accountCount || 0,
+      healthyAccounts: snap.healthyCount || 0,
+      lowQuotaAccounts: snap.lowQuotaCount || 0,
+      active: snap.activeAccountName || snap.activeAccountEmail || null,
+      plan: snap.activePlanType || null,
+      status: snap.activeStatus || "ok",
+      bottleneckPct: snap.bottleneckPct,
+      updatedAt: snap.updatedAt,
+      updatedBy: snap.updatedBy || null,
+    };
+
+    if (key === "codex") {
+      base.primary5hPct = findQuotaPct(snap, ["5h", "primary", "session"]);
+      base.weeklyPct = findQuotaPct(snap, ["week", "secondary", "7d"]);
+    } else if (key === "antigravity") {
+      base.gemini5hPct = findQuotaPct(snap, ["gemini_5h", "gemini-5h", "gemini (5h)"]);
+      base.geminiWeeklyPct = findQuotaPct(snap, ["gemini_weekly", "gemini-weekly", "gemini (week"]);
+      base.claudeGptPct = findQuotaPct(snap, ["claude", "gpt"]);
+    } else if (key === "workbuddy") {
+      base.availableCredits = snap.availableCredits ?? 0;
+      base.expiring7dCredits = snap.expiring7dCredits ?? 0;
+    } else if (key === "copilot") {
+      base.premiumPct = findQuotaPct(snap, ["premium"]);
+      base.chatPct = findQuotaPct(snap, ["chat"]);
+      base.completionsPct = findQuotaPct(snap, ["completion"]);
+    } else if (key === "cursor") {
+      base.planPct = findQuotaPct(snap, ["plan", "fast", "included"]);
+      const activeAcc = snap.accounts?.find((a) => a.isActive) || snap.accounts?.[0];
+      base.onDemandUsed = activeAcc?.onDemandUsed ?? 0;
+    }
+
+    providerSummaries[key] = base;
+  }
+
+  return {
+    ok: true,
+    version: SERVICE_VERSION,
+    updatedAt: telemetry.updatedAt,
+    onlineDevices: onlineDevices.length,
+    devices: Object.entries(devices).map(([id, d]) => ({
+      deviceId: id,
+      deviceName: d.deviceName || id,
+      lastSeenAt: d.lastSeenAt,
+      online: now - (d.lastSeenAt || 0) <= onlineWindowSecs,
+    })),
+    totalAccounts,
+    lowestBottleneckPct,
+    lowQuotaAlerts,
+    ...providerSummaries,
+  };
+}
+
+function buildHaSensors(summary) {
+  const sensors = [
+    {
+      entity_id: "sensor.agent_switcher_total_accounts",
+      name: "Agent Switcher Total Accounts",
+      state: summary.totalAccounts,
+      unit_of_measurement: "accounts",
+      attributes: {
+        online_devices: summary.onlineDevices,
+        low_quota_alerts: summary.lowQuotaAlerts,
+        updated_at: summary.updatedAt,
+      },
+    },
+    {
+      entity_id: "sensor.agent_switcher_lowest_quota",
+      name: "Agent Switcher Lowest Quota",
+      state: summary.lowestBottleneckPct ?? "unknown",
+      unit_of_measurement: "%",
+      attributes: {
+        low_quota_alerts: summary.lowQuotaAlerts,
+        updated_at: summary.updatedAt,
+      },
+    },
+  ];
+
+  const labels = {
+    codex: "Codex",
+    antigravity: "Antigravity",
+    workbuddy: "WorkBuddy",
+    copilot: "GitHub Copilot",
+    cursor: "Cursor",
+  };
+
+  for (const key of SUPPORTED_PROVIDERS) {
+    const p = summary[key];
+    if (!p) continue;
+    if (key === "workbuddy") {
+      sensors.push({
+        entity_id: "sensor.agent_switcher_workbuddy_credits",
+        name: "Agent Switcher WorkBuddy Credits",
+        state: p.availableCredits ?? 0,
+        unit_of_measurement: "credits",
+        attributes: p,
+      });
+    } else {
+      sensors.push({
+        entity_id: `sensor.agent_switcher_${key}_quota`,
+        name: `Agent Switcher ${labels[key]} Quota`,
+        state: p.bottleneckPct ?? "unknown",
+        unit_of_measurement: "%",
+        attributes: p,
+      });
+    }
+  }
+  return sensors;
+}
+
+function buildHaConfigYaml(baseUrl) {
+  return `# Agent Switcher Home Assistant REST 传感器配置示例
+# 将 <YOUR_TOKEN> 替换为你的 SYNC_TOKEN（或只读 READ_TOKEN）
+rest:
+  - resource: ${baseUrl}/api/v1/ha/summary
+    scan_interval: 60
+    headers:
+      Authorization: "Bearer <YOUR_TOKEN>"
+    sensor:
+      - name: "AI 最低剩余额度"
+        unique_id: agent_switcher_lowest_quota
+        value_template: "{{ value_json.lowestBottleneckPct | default(0) }}"
+        unit_of_measurement: "%"
+        json_attributes:
+          - totalAccounts
+          - onlineDevices
+          - lowQuotaAlerts
+          - updatedAt
+      - name: "Codex 剩余额度"
+        unique_id: agent_switcher_codex_quota
+        value_template: "{{ value_json.codex.bottleneckPct | default(0) }}"
+        unit_of_measurement: "%"
+        json_attributes_path: "$.codex"
+        json_attributes:
+          - active
+          - plan
+          - accounts
+          - primary5hPct
+          - weeklyPct
+          - status
+      - name: "Antigravity 剩余额度"
+        unique_id: agent_switcher_antigravity_quota
+        value_template: "{{ value_json.antigravity.bottleneckPct | default(0) }}"
+        unit_of_measurement: "%"
+        json_attributes_path: "$.antigravity"
+        json_attributes:
+          - active
+          - accounts
+          - gemini5hPct
+          - geminiWeeklyPct
+          - claudeGptPct
+          - status
+      - name: "GitHub Copilot 剩余额度"
+        unique_id: agent_switcher_copilot_quota
+        value_template: "{{ value_json.copilot.bottleneckPct | default(0) }}"
+        unit_of_measurement: "%"
+        json_attributes_path: "$.copilot"
+        json_attributes:
+          - active
+          - plan
+          - accounts
+          - premiumPct
+          - chatPct
+          - status
+      - name: "Cursor 剩余额度"
+        unique_id: agent_switcher_cursor_quota
+        value_template: "{{ value_json.cursor.bottleneckPct | default(0) }}"
+        unit_of_measurement: "%"
+        json_attributes_path: "$.cursor"
+        json_attributes:
+          - active
+          - plan
+          - accounts
+          - planPct
+          - onDemandUsed
+          - status
+      - name: "WorkBuddy 可用积分"
+        unique_id: agent_switcher_workbuddy_credits
+        value_template: "{{ value_json.workbuddy.availableCredits | default(0) }}"
+        unit_of_measurement: "credits"
+        json_attributes_path: "$.workbuddy"
+        json_attributes:
+          - active
+          - accounts
+          - expiring7dCredits
+          - status
+`;
+}
+
+export function createSyncServer(options = {}) {
+  const dataDir = path.resolve(options.dataDir || process.env.DATA_DIR || "/data");
+  const syncToken = String(options.syncToken ?? process.env.SYNC_TOKEN ?? "").trim();
+  const readToken = String(options.readToken ?? process.env.READ_TOKEN ?? "").trim();
+  const maxHistory = parsePositiveInt(options.maxHistory ?? process.env.MAX_HISTORY, 20);
+  const maxBodyBytes =
+    parsePositiveInt(options.maxBodyMb ?? process.env.MAX_BODY_MB, 32) * 1024 * 1024;
+  const defaultMinRefreshInterval = parsePositiveInt(
+    options.coordMinIntervalSecs ?? process.env.COORD_MIN_INTERVAL_SECS,
+    55
+  );
+
+  const vaultFile = path.join(dataDir, "vault.json");
+  const telemetryFile = path.join(dataDir, "telemetry.json");
+  const historyDir = path.join(dataDir, "history");
+
+  // In-memory active refresh leases: Map<scopeKey, { leaseId, deviceId, deviceName, provider, scope, acquiredAt, expiresAt }>
+  const activeLeases = new Map();
+
+  // Serialize writes in-process to prevent revision/telemetry races.
+  let writeChain = Promise.resolve();
+  const runSerialized = (fn) => {
+    const next = writeChain.then(fn, fn);
+    writeChain = next.catch(() => {});
+    return next;
+  };
+
+  async function loadTelemetry() {
+    const doc = await readJsonIfExists(telemetryFile);
+    if (!doc || typeof doc !== "object") return emptyTelemetry();
+    return {
+      version: doc.version || 1,
+      updatedAt: doc.updatedAt ?? null,
+      providers: doc.providers && typeof doc.providers === "object" ? doc.providers : {},
+      devices: doc.devices && typeof doc.devices === "object" ? doc.devices : {},
+      lastRefreshByScope:
+        doc.lastRefreshByScope && typeof doc.lastRefreshByScope === "object"
+          ? doc.lastRefreshByScope
+          : {},
+    };
+  }
+
+  async function pruneHistory() {
+    try {
+      const entries = await fs.readdir(historyDir);
+      const revFiles = entries
+        .map((name) => {
+          const match = /^rev-(\d+)\.json$/.exec(name);
+          return match ? { name, rev: Number.parseInt(match[1], 10) } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.rev - a.rev);
+
+      for (const stale of revFiles.slice(maxHistory)) {
+        await fs.unlink(path.join(historyDir, stale.name)).catch(() => {});
+      }
+    } catch (err) {
+      if (err && err.code !== "ENOENT") {
+        console.error("[sync-server] pruneHistory failed:", err);
+      }
+    }
+  }
+
+  async function listHistory() {
+    try {
+      const entries = await fs.readdir(historyDir);
+      const items = [];
+      for (const name of entries) {
+        const match = /^rev-(\d+)\.json$/.exec(name);
+        if (!match) continue;
+        const doc = await readJsonIfExists(path.join(historyDir, name));
+        if (doc) {
+          items.push({
+            revision: doc.revision,
+            updatedAt: doc.updatedAt,
+            updatedBy: doc.updatedBy || "unknown",
+            sizeBytes: doc.sizeBytes || 0,
+            sha256: doc.sha256 || "",
+          });
+        }
+      }
+      items.sort((a, b) => b.revision - a.revision);
+      return items;
+    } catch (err) {
+      if (err && err.code === "ENOENT") return [];
+      throw err;
+    }
+  }
+
+  function extractToken(req, url) {
+    const header = String(req.headers.authorization || "");
+    if (header.startsWith("Bearer ")) {
+      return header.slice("Bearer ".length).trim();
+    }
+    const qToken = url.searchParams.get("token");
+    return qToken ? qToken.trim() : "";
+  }
+
+  function isWriteAuthorized(req, url) {
+    if (!syncToken) return false;
+    const provided = extractToken(req, url);
+    return timingSafeTokenMatch(provided, syncToken);
+  }
+
+  function isReadAuthorized(req, url) {
+    if (isWriteAuthorized(req, url)) return true;
+    if (!readToken) return false;
+    const provided = extractToken(req, url);
+    return timingSafeTokenMatch(provided, readToken);
+  }
+
+  function pruneExpiredLeases() {
+    const now = nowSec();
+    for (const [key, lease] of activeLeases.entries()) {
+      if (lease.expiresAt <= now) {
+        activeLeases.delete(key);
+      }
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Headers": "Authorization, Content-Type",
+          "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+        });
+        res.end();
+        return;
+      }
+
+      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+      const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+      if (req.method === "GET" && pathname === "/health") {
+        const [vault, telemetry] = await Promise.all([
+          readJsonIfExists(vaultFile),
+          loadTelemetry(),
+        ]);
+        pruneExpiredLeases();
+        sendJson(res, 200, {
+          ok: true,
+          service: "agent-switcher-sync",
+          version: SERVICE_VERSION,
+          hasVault: Boolean(vault),
+          revision: vault?.revision ?? 0,
+          updatedAt: vault?.updatedAt ?? null,
+          telemetryUpdatedAt: telemetry.updatedAt,
+          activeLeases: activeLeases.size,
+          time: nowSec(),
+        });
+        return;
+      }
+
+      if (!pathname.startsWith("/api/v1/")) {
+        sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+
+      if (!syncToken) {
+        sendJson(res, 503, {
+          error: "server_not_configured",
+          message: "SYNC_TOKEN environment variable is not set on sync server",
+        });
+        return;
+      }
+
+      // ---- Read-Only External / Home Assistant / Telemetry APIs ----
+      const isReadOnlyExternalEndpoint =
+        req.method === "GET" &&
+        (pathname === "/api/v1/telemetry" ||
+          pathname === "/api/v1/ha/summary" ||
+          pathname === "/api/v1/ha/sensors" ||
+          pathname === "/api/v1/ha/config-yaml" ||
+          pathname === "/api/v1/coord/status" ||
+          pathname.startsWith("/api/v1/providers/"));
+
+      if (isReadOnlyExternalEndpoint) {
+        if (!isReadAuthorized(req, url)) {
+          sendJson(res, 401, {
+            error: "unauthorized",
+            message: "Invalid or missing Bearer token (or ?token=)",
+          });
+          return;
+        }
+
+        const telemetry = await loadTelemetry();
+        pruneExpiredLeases();
+
+        if (pathname === "/api/v1/telemetry") {
+          sendJson(res, 200, telemetry);
+          return;
+        }
+
+        if (pathname === "/api/v1/ha/summary") {
+          sendJson(res, 200, buildHaSummary(telemetry));
+          return;
+        }
+
+        if (pathname === "/api/v1/ha/sensors") {
+          const summary = buildHaSummary(telemetry);
+          sendJson(res, 200, {
+            ok: true,
+            updatedAt: summary.updatedAt,
+            sensors: buildHaSensors(summary),
+          });
+          return;
+        }
+
+        if (pathname === "/api/v1/ha/config-yaml") {
+          const baseUrl = `${url.protocol}//${url.host}`;
+          sendText(res, 200, buildHaConfigYaml(baseUrl), "text/yaml; charset=utf-8");
+          return;
+        }
+
+        if (pathname === "/api/v1/coord/status") {
+          sendJson(res, 200, {
+            ok: true,
+            now: nowSec(),
+            defaultMinRefreshInterval,
+            activeLeases: Array.from(activeLeases.values()),
+            lastRefreshByScope: telemetry.lastRefreshByScope,
+            devices: telemetry.devices,
+          });
+          return;
+        }
+
+        if (pathname.startsWith("/api/v1/providers/")) {
+          const provider = pathname.slice("/api/v1/providers/".length).toLowerCase();
+          if (!SUPPORTED_PROVIDERS.includes(provider)) {
+            sendJson(res, 404, {
+              error: "unknown_provider",
+              supported: SUPPORTED_PROVIDERS,
+            });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            provider,
+            data: telemetry.providers[provider] || null,
+          });
+          return;
+        }
+      }
+
+      // ---- Write / Vault / Coordinator APIs (require SYNC_TOKEN) ----
+      if (!isWriteAuthorized(req, url)) {
+        sendJson(res, 401, {
+          error: "unauthorized",
+          message: "Invalid or missing Bearer token",
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/v1/telemetry/report") {
+        const rawBody = await readRequestBody(req, maxBodyBytes);
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: "invalid_json" });
+          return;
+        }
+
+        const deviceId = String(parsed.deviceId || parsed.deviceName || "unknown").trim().slice(0, 128);
+        const deviceName = String(parsed.deviceName || deviceId).trim().slice(0, 128);
+        const providersIn = parsed.providers && typeof parsed.providers === "object" ? parsed.providers : {};
+
+        const updated = await runSerialized(async () => {
+          const telemetry = await loadTelemetry();
+          const ts = nowSec();
+          telemetry.devices[deviceId] = {
+            deviceName,
+            lastSeenAt: ts,
+            providers: Object.keys(providersIn).filter((k) => SUPPORTED_PROVIDERS.includes(k)),
+          };
+
+          for (const key of SUPPORTED_PROVIDERS) {
+            if (providersIn[key] && typeof providersIn[key] === "object") {
+              const incoming = normalizeProviderSnapshot(key, providersIn[key], deviceName);
+              telemetry.providers[key] = mergeProviderTelemetry(telemetry.providers[key], incoming);
+            }
+          }
+          telemetry.updatedAt = ts;
+          await atomicWriteJson(telemetryFile, telemetry);
+          return telemetry;
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          updatedAt: updated.updatedAt,
+          summary: buildHaSummary(updated),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/v1/coord/claim-refresh") {
+        const rawBody = await readRequestBody(req, maxBodyBytes);
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: "invalid_json" });
+          return;
+        }
+
+        const provider = String(parsed.provider || "").toLowerCase().trim();
+        if (!SUPPORTED_PROVIDERS.includes(provider)) {
+          sendJson(res, 400, { error: "invalid_provider", supported: SUPPORTED_PROVIDERS });
+          return;
+        }
+        const scope = String(parsed.scope || "all").trim().slice(0, 128) || "all";
+        const deviceId = String(parsed.deviceId || parsed.deviceName || "unknown").trim().slice(0, 128);
+        const deviceName = String(parsed.deviceName || deviceId).trim().slice(0, 128);
+        const ttlSecs = Math.min(300, Math.max(10, parsePositiveInt(parsed.ttlSecs, 60)));
+        const minIntervalSecs = Math.min(
+          3600,
+          Math.max(5, parsePositiveInt(parsed.minIntervalSecs, defaultMinRefreshInterval))
+        );
+        const force = Boolean(parsed.force);
+        const scopeKey = `${provider}:${scope}`;
+
+        const decision = await runSerialized(async () => {
+          pruneExpiredLeases();
+          const telemetry = await loadTelemetry();
+          const now = nowSec();
+
+          telemetry.devices[deviceId] = {
+            ...(telemetry.devices[deviceId] || {}),
+            deviceName,
+            lastSeenAt: now,
+          };
+
+          const lastRefresh = telemetry.lastRefreshByScope[scopeKey];
+          if (!force && lastRefresh && now - (lastRefresh.at || 0) < minIntervalSecs) {
+            await atomicWriteJson(telemetryFile, telemetry);
+            return {
+              granted: false,
+              reason: "fresh_cache",
+              nextAllowedAt: (lastRefresh.at || now) + minIntervalSecs,
+              retryAfterSecs: Math.max(1, (lastRefresh.at || now) + minIntervalSecs - now),
+              lastRefreshedAt: lastRefresh.at,
+              lastRefreshedBy: lastRefresh.by || "unknown",
+              cachedProvider: telemetry.providers[provider] || null,
+            };
+          }
+
+          const existingLease = activeLeases.get(scopeKey);
+          if (!force && existingLease && existingLease.deviceId !== deviceId && existingLease.expiresAt > now) {
+            await atomicWriteJson(telemetryFile, telemetry);
+            return {
+              granted: false,
+              reason: "in_flight",
+              holder: existingLease.deviceName || existingLease.deviceId,
+              retryAfterSecs: Math.max(1, existingLease.expiresAt - now),
+              expiresAt: existingLease.expiresAt,
+              cachedProvider: telemetry.providers[provider] || null,
+            };
+          }
+
+          const leaseId = crypto.randomBytes(12).toString("hex");
+          const lease = {
+            leaseId,
+            provider,
+            scope,
+            deviceId,
+            deviceName,
+            acquiredAt: now,
+            expiresAt: now + ttlSecs,
+          };
+          activeLeases.set(scopeKey, lease);
+          await atomicWriteJson(telemetryFile, telemetry);
+          return {
+            granted: true,
+            leaseId,
+            expiresAt: lease.expiresAt,
+            cachedProvider: telemetry.providers[provider] || null,
+          };
+        });
+
+        sendJson(res, 200, { ok: true, provider, scope, ...decision });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/v1/coord/complete-refresh") {
+        const rawBody = await readRequestBody(req, maxBodyBytes);
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: "invalid_json" });
+          return;
+        }
+
+        const provider = String(parsed.provider || "").toLowerCase().trim();
+        if (!SUPPORTED_PROVIDERS.includes(provider)) {
+          sendJson(res, 400, { error: "invalid_provider", supported: SUPPORTED_PROVIDERS });
+          return;
+        }
+        const scope = String(parsed.scope || "all").trim().slice(0, 128) || "all";
+        const deviceId = String(parsed.deviceId || parsed.deviceName || "unknown").trim().slice(0, 128);
+        const deviceName = String(parsed.deviceName || deviceId).trim().slice(0, 128);
+        const leaseId = parsed.leaseId ? String(parsed.leaseId) : null;
+        const success = parsed.success !== false;
+        const scopeKey = `${provider}:${scope}`;
+
+        const result = await runSerialized(async () => {
+          const lease = activeLeases.get(scopeKey);
+          if (lease && (!leaseId || lease.leaseId === leaseId || lease.deviceId === deviceId)) {
+            activeLeases.delete(scopeKey);
+          }
+
+          const telemetry = await loadTelemetry();
+          const now = nowSec();
+          telemetry.devices[deviceId] = {
+            ...(telemetry.devices[deviceId] || {}),
+            deviceName,
+            lastSeenAt: now,
+          };
+
+          if (success) {
+            telemetry.lastRefreshByScope[scopeKey] = {
+              at: now,
+              by: deviceName,
+              deviceId,
+            };
+          }
+
+          if (parsed.snapshot && typeof parsed.snapshot === "object") {
+            const incoming = normalizeProviderSnapshot(provider, parsed.snapshot, deviceName);
+            telemetry.providers[provider] = mergeProviderTelemetry(
+              telemetry.providers[provider],
+              incoming
+            );
+            telemetry.updatedAt = now;
+          }
+
+          await atomicWriteJson(telemetryFile, telemetry);
+          return {
+            completedAt: now,
+            providerData: telemetry.providers[provider] || null,
+          };
+        });
+
+        sendJson(res, 200, { ok: true, provider, scope, ...result });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/v1/vault/meta") {
+        const vault = await readJsonIfExists(vaultFile);
+        if (!vault) {
+          sendJson(res, 200, {
+            exists: false,
+            revision: 0,
+            updatedAt: null,
+            updatedBy: null,
+            sizeBytes: 0,
+            sha256: null,
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          exists: true,
+          revision: vault.revision,
+          updatedAt: vault.updatedAt,
+          updatedBy: vault.updatedBy || "unknown",
+          sizeBytes: vault.sizeBytes || 0,
+          sha256: vault.sha256 || null,
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/v1/vault/history") {
+        const vault = await readJsonIfExists(vaultFile);
+        const history = await listHistory();
+        sendJson(res, 200, {
+          currentRevision: vault?.revision ?? 0,
+          history,
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/v1/vault") {
+        const vault = await readJsonIfExists(vaultFile);
+        if (!vault) {
+          sendJson(res, 404, {
+            error: "vault_empty",
+            message: "No sync snapshot uploaded yet",
+          });
+          return;
+        }
+        sendJson(res, 200, vault);
+        return;
+      }
+
+      if (req.method === "PUT" && pathname === "/api/v1/vault") {
+        const rawBody = await readRequestBody(req, maxBodyBytes);
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: "invalid_json", message: "Request body is not valid JSON" });
+          return;
+        }
+
+        const envelopeError = validateEnvelope(parsed?.payload);
+        if (envelopeError) {
+          sendJson(res, 400, { error: "invalid_payload", message: envelopeError });
+          return;
+        }
+
+        const force = Boolean(parsed.force);
+        const expectedRevision =
+          typeof parsed.expectedRevision === "number" && Number.isInteger(parsed.expectedRevision)
+            ? parsed.expectedRevision
+            : undefined;
+        const updatedBy =
+          typeof parsed.updatedBy === "string" && parsed.updatedBy.trim()
+            ? parsed.updatedBy.trim().slice(0, 128)
+            : "unknown";
+
+        const result = await runSerialized(async () => {
+          const current = await readJsonIfExists(vaultFile);
+          const currentRevision = current?.revision ?? 0;
+
+          if (!force && expectedRevision !== undefined && expectedRevision !== currentRevision) {
+            return {
+              conflict: true,
+              currentRevision,
+              updatedAt: current?.updatedAt ?? null,
+              updatedBy: current?.updatedBy ?? null,
+            };
+          }
+
+          const nextRevision = currentRevision + 1;
+          const updatedAt = nowSec();
+          const payloadBytes = Buffer.byteLength(JSON.stringify(parsed.payload), "utf8");
+          const sha256 = sha256Hex(parsed.payload.ciphertext);
+
+          const record = {
+            revision: nextRevision,
+            updatedAt,
+            updatedBy,
+            sizeBytes: payloadBytes,
+            sha256,
+            payload: parsed.payload,
+          };
+
+          await fs.mkdir(historyDir, { recursive: true });
+          await atomicWriteJson(path.join(historyDir, `rev-${nextRevision}.json`), record);
+          await atomicWriteJson(vaultFile, record);
+          await pruneHistory();
+
+          return {
+            conflict: false,
+            record,
+          };
+        });
+
+        if (result.conflict) {
+          sendJson(res, 409, {
+            error: "revision_conflict",
+            message: "Remote vault revision changed; pull and merge before pushing",
+            currentRevision: result.currentRevision,
+            updatedAt: result.updatedAt,
+            updatedBy: result.updatedBy,
+          });
+          return;
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          revision: result.record.revision,
+          updatedAt: result.record.updatedAt,
+          updatedBy: result.record.updatedBy,
+          sizeBytes: result.record.sizeBytes,
+          sha256: result.record.sha256,
+        });
+        return;
+      }
+
+      sendJson(res, 405, { error: "method_not_allowed" });
+    } catch (err) {
+      const status = err && typeof err.statusCode === "number" ? err.statusCode : 500;
+      sendJson(res, status, {
+        error: status === 413 ? "payload_too_large" : "internal_error",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  return server;
+}
+
+const isMain =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const port = parsePositiveInt(process.env.PORT, 8787);
+  const host = process.env.HOST || "0.0.0.0";
+  const dataDir = path.resolve(process.env.DATA_DIR || "/data");
+  const syncToken = String(process.env.SYNC_TOKEN || "").trim();
+  const readToken = String(process.env.READ_TOKEN || "").trim();
+
+  if (!syncToken || syncToken === "change-me-please") {
+    console.warn(
+      "[sync-server] WARNING: SYNC_TOKEN is empty or uses the placeholder value. Please set a strong SYNC_TOKEN in docker-compose.yml!"
+    );
+  }
+
+  await fs.mkdir(path.join(dataDir, "history"), { recursive: true });
+
+  // Drop root privileges to uid/gid 1000 (node) only after entrypoint verified real write access
+  if (
+    process.env.CAN_DROP_TO_NODE === "1" &&
+    typeof process.getuid === "function" &&
+    process.getuid() === 0 &&
+    typeof process.setgid === "function" &&
+    typeof process.setuid === "function"
+  ) {
+    try {
+      process.setgid(1000);
+      process.setuid(1000);
+    } catch (err) {
+      console.warn(
+        "[sync-server] could not drop root privileges:",
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  const server = createSyncServer({ dataDir, syncToken, readToken });
+
+  server.listen(port, host, () => {
+    console.log(
+      `[sync-server] listening on http://${host}:${port} (dataDir=${dataDir}, v${SERVICE_VERSION}, readToken=${readToken ? "enabled" : "off"})`
+    );
+  });
+
+  const shutdown = (signal) => {
+    console.log(`[sync-server] received ${signal}, shutting down...`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
