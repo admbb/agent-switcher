@@ -1,0 +1,124 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag'
+        required: true
+        default: 'v0.2.25'
+        type: string
+      targets:
+        description: 'Target platforms'
+        required: true
+        default: 'macos-arm64'
+        type: choice
+        options:
+          - macos-arm64
+          - macos-all
+          - all
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Select targets
+        id: set-matrix
+        shell: bash
+        run: |
+          MODE="${{ github.event_name == 'push' && 'all' || inputs.targets }}"
+          if [ "$MODE" = "macos-arm64" ]; then
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin"}]}'
+          elif [ "$MODE" = "macos-all" ]; then
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin"}]}'
+          else
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin"},{"id":"windows-x64","platform":"windows-latest","target":"x86_64-pc-windows-msvc"},{"id":"linux-x64","platform":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu"}]}'
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri bundle (${{ matrix.id }})
+        shell: bash
+        run: |
+          if [ "${{ matrix.id }}" = "windows-x64" ]; then
+            pnpm tauri:win build --target ${{ matrix.target }}
+          else
+            pnpm tauri build --target ${{ matrix.target }}
+          fi
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle"
+          if [ "${{ matrix.platform }}" = "macos-latest" ]; then
+            find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' -exec cp {} release-assets/ \; 2>/dev/null || true
+            if [ -d "$BUNDLE_DIR/macos/Agent Switcher.app" ]; then
+              (cd "$BUNDLE_DIR/macos" && zip -r -y "$GITHUB_WORKSPACE/release-assets/Agent-Switcher_${{ matrix.id }}.app.zip" "Agent Switcher.app")
+            fi
+          elif [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            find "$BUNDLE_DIR/nsis" -maxdepth 1 -name '*.exe' -exec cp {} release-assets/ \; 2>/dev/null || true
+            find "$BUNDLE_DIR/msi" -maxdepth 1 -name '*.msi' -exec cp {} release-assets/ \; 2>/dev/null || true
+          else
+            find "$BUNDLE_DIR/deb" -maxdepth 1 -name '*.deb' -exec cp {} release-assets/ \; 2>/dev/null || true
+            find "$BUNDLE_DIR/appimage" -maxdepth 1 -name '*.AppImage' -exec cp {} release-assets/ \; 2>/dev/null || true
+          fi
+          ls -lh release-assets
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-switcher-${{ matrix.id }}
+          path: release-assets/*
+
+      - name: Attach assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --notes ""
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

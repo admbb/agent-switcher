@@ -1,0 +1,19 @@
+services:
+  agent-switcher-sync:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: agent-switcher-sync
+    restart: unless-stopped
+    ports:
+      - "${SYNC_PORT:-8787}:8787"
+    environment:
+      # 必须修改为你自己的高强度随机密钥（客户端设置中的“访问密钥”须与此一致）
+      # 可用 `openssl rand -hex 24` 生成
+      SYNC_TOKEN: "${SYNC_TOKEN:-change-me-please}"
+      PORT: "8787"
+      DATA_DIR: "/data"
+      MAX_HISTORY: "20"
+      MAX_BODY_MB: "32"
+    volumes:
+      - ./data:/data
