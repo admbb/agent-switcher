@@ -494,10 +494,15 @@
                       </div>`;
                     })
                     .join("");
-                  const extraWb =
-                    key === "workbuddy" && typeof acc.availableCredits === "number"
-                      ? `<div class="muted" style="margin-top:4px;">可用积分：<b>${acc.availableCredits}</b>${acc.expiring7dCredits ? ` · 7天临期 ${acc.expiring7dCredits}` : ""}</div>`
-                      : "";
+                  let extraWb = "";
+                  if (key === "workbuddy") {
+                    const known = acc.unlimited || typeof acc.availableCredits === "number";
+                    const amount = acc.unlimited ? "不限量" : acc.availableCredits;
+                    const expiry = acc.expiring7dCredits > 0 ? ` · 7天临期 ${esc(acc.expiring7dCredits)}` : "";
+                    extraWb = known
+                      ? `<div class="muted" style="margin-top:4px;">可用积分：<b>${esc(amount)}</b>${expiry} · ${acc.status === "cached" ? "缓存" : "采集于"} ${esc(relTime(acc.updatedAt))}</div>`
+                      : '<div class="muted">暂无积分数据，请在已开启状态上报的桌面端刷新 WorkBuddy 积分。</div>';
+                  }
                   return `<div class="acc-item ${acc.isActive ? "active" : ""}">
                     <div class="acc-top">
                       <div style="min-width:0;">

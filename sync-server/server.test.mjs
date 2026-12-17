@@ -285,6 +285,19 @@ test("multi-client refresh coordination deduplicates refreshes and serves Home A
     assert.equal(haSummary.workbuddy.availableCredits, 880);
     assert.equal(haSummary.workbuddy.expiring7dCredits, 120);
 
+    const reportWb = async (accounts) => {
+      const response = await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+        method: "POST", headers: writeHeaders,
+        body: JSON.stringify({ deviceId: "pc-a", providers: { workbuddy: { accounts } } }),
+      });
+      return (await response.json()).summary.workbuddy;
+    };
+    const mixed = await reportWb([{ id: "wb-1" }, { id: "wb-2", availableCredits: 12.5 }]);
+    assert.equal(mixed.availableCredits, 892.5);
+    assert.equal(mixed.expiring7dCredits, 120);
+    const cleared = await reportWb([{ id: "wb-1", availableCredits: 0, expiring7dCredits: 0 }]);
+    assert.equal(cleared.availableCredits, 12.5);
+
     // Query-param token auth for Home Assistant / IoT
     const haSensorsRes = await fetch(
       `${ctx.baseUrl}/api/v1/ha/sensors?token=readonly-ha-token-456`

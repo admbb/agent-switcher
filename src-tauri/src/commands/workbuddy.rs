@@ -25,6 +25,61 @@ fn credits_cache() -> &'static RwLock<HashMap<String, Value>> {
     CREDITS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+fn cache_credit(id: String, mut credit: Value) {
+    if let Some(obj) = credit.as_object_mut() {
+        obj.insert("sampledAt".into(), json!(chrono::Utc::now().timestamp()));
+    }
+    if let Ok(mut guard) = credits_cache().write() {
+        guard.insert(id, credit);
+    }
+}
+
+pub(crate) fn cached_credit_summary(id: &str) -> Option<Value> {
+    let cache = credits_cache().read().ok()?;
+    let c = cache.get(id)?;
+    if c["ok"] != true { return None; }
+    let unlimited = c["unlimited"] == true;
+    let remaining = c["totalRemaining"].as_f64();
+    if !unlimited && remaining.is_none() { return None; }
+    Some(json!({
+        "availableCredits": if unlimited { None } else { remaining },
+        "expiring7dCredits": c["expiringSoonRemaining"].as_f64(),
+        "unlimited": unlimited,
+        "updatedAt": c["sampledAt"].as_i64()?,
+    }))
+}
+
+#[test]
+fn workbuddy_credit_telemetry_is_scoped_and_redacted() {
+    let id = "test-credit-summary";
+    assert!(cached_credit_summary(id).is_none());
+    cache_credit(id.into(), json!({"ok":true,"totalRemaining":0,"expiringSoonRemaining":0,"private":"hidden"}));
+    let zero = cached_credit_summary(id).unwrap();
+    assert_eq!(zero["availableCredits"], 0.0);
+    assert!(zero.get("private").is_none());
+    cache_credit(id.into(), json!({"ok":true,"totalRemaining":84.5,"expiringSoonRemaining":12}));
+    let sample = cached_credit_summary(id).unwrap();
+    assert_eq!(sample["availableCredits"], 84.5);
+    assert_eq!(sample["expiring7dCredits"], 12.0);
+    cache_credit(id.into(), json!({"ok":true,"unlimited":true}));
+    assert!(cached_credit_summary(id).unwrap()["availableCredits"].is_null());
+    cache_credit(id.into(), json!({"ok":false}));
+    assert!(cached_credit_summary(id).is_none());
+    credits_cache().write().unwrap().remove(id);
+}
+
+pub(crate) async fn refresh_remote_credits() -> (usize, usize) {
+    let mut success = 0;
+    let mut total = 0;
+    for acc in account::load_accounts() {
+        let Some(id) = acc.get("id").and_then(Value::as_str) else { continue };
+        total += 1;
+        cache_credit(id.into(), credits::get_credit_expiry(&acc).await);
+        if cached_credit_summary(id).is_some() { success += 1; }
+    }
+    (success, total)
+}
+
 fn checkin_cache() -> &'static RwLock<HashMap<String, Value>> {
     CHECKIN_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
@@ -248,9 +303,7 @@ pub async fn wb_refresh_credits(
             continue;
         };
         let credit = credits::get_credit_expiry(&acc).await;
-        if let Ok(mut guard) = credits_cache().write() {
-            guard.insert(id.clone(), credit.clone());
-        }
+        cache_credit(id.clone(), credit.clone());
         credits_results.insert(id.clone(), credit);
 
         if account::variant_of(&acc) == WbVariant::Cn {
@@ -287,9 +340,7 @@ pub async fn wb_checkin(app: tauri::AppHandle, account_id: String) -> Result<Val
         guard.insert(account_id.clone(), status);
     }
     let credit = credits::get_credit_expiry(&acc).await;
-    if let Ok(mut guard) = credits_cache().write() {
-        guard.insert(account_id, credit);
-    }
+    cache_credit(account_id, credit);
     emit_workbuddy_updated(&app);
     Ok(res)
 }
@@ -346,9 +397,7 @@ pub async fn wb_claim_travel(app: tauri::AppHandle, account_id: String) -> Resul
     }
     if let Some(acc) = account::find_account(&account_id) {
         let credit = credits::get_credit_expiry(&acc).await;
-        if let Ok(mut guard) = credits_cache().write() {
-            guard.insert(account_id, credit);
-        }
+        cache_credit(account_id, credit);
     }
     emit_workbuddy_updated(&app);
     Ok(res)
@@ -381,9 +430,7 @@ pub async fn wb_claim_growth_task(
     let res = workbuddy_tasks::claim_growth_task(&account_id, &code).await?;
     if let Some(acc) = account::find_account(&account_id) {
         let credit = credits::get_credit_expiry(&acc).await;
-        if let Ok(mut guard) = credits_cache().write() {
-            guard.insert(account_id, credit);
-        }
+        cache_credit(account_id, credit);
     }
     emit_workbuddy_updated(&app);
     Ok(res)
@@ -403,9 +450,7 @@ pub async fn wb_run_one_click_tasks(
     for item in &summary.results {
         if let Some(acc) = account::find_account(&item.account_id) {
             let credit = credits::get_credit_expiry(&acc).await;
-            if let Ok(mut guard) = credits_cache().write() {
-                guard.insert(item.account_id.clone(), credit);
-            }
+            cache_credit(item.account_id.clone(), credit);
             if account::variant_of(&acc) == WbVariant::Cn {
                 let status = checkin::get_checkin_status_for_display(&acc).await;
                 if let Ok(mut guard) = checkin_cache().write() {

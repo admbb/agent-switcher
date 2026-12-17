@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.0";
+const SERVICE_VERSION = "2.3.1";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -171,6 +171,7 @@ function sanitizeTelemetryAccount(acc) {
         ? Math.max(0, Math.min(100, Math.round(acc.bottleneckPct * 10) / 10))
         : null,
     quotas,
+    unlimited: acc.unlimited === true,
     availableCredits:
       typeof acc.availableCredits === "number" && Number.isFinite(acc.availableCredits)
         ? acc.availableCredits
@@ -249,6 +250,19 @@ function mergeProviderTelemetry(existing, incoming) {
   }
   for (const acc of incoming.accounts || []) {
     const prev = byId.get(acc.id);
+    if (prev && incoming.provider === "workbuddy") {
+      const hasCredits = a => a.unlimited || typeof a.availableCredits === "number";
+      if (hasCredits(prev) && (!hasCredits(acc) || acc.updatedAt < prev.updatedAt)) {
+        byId.set(acc.id, { ...acc, availableCredits: prev.availableCredits,
+          expiring7dCredits: prev.expiring7dCredits, unlimited: prev.unlimited,
+          updatedAt: prev.updatedAt, status: "cached" });
+        continue;
+      }
+      if (hasCredits(acc)) {
+        byId.set(acc.id, acc);
+        continue;
+      }
+    }
     if (prev && incoming.provider === "codex" && prev.quotas.length &&
         (!acc.quotas.length || acc.updatedAt < prev.updatedAt)) {
       byId.set(acc.id, { ...acc, quotas: prev.quotas, bottleneckPct: prev.bottleneckPct,
@@ -268,6 +282,7 @@ function mergeProviderTelemetry(existing, incoming) {
     {
       ...incoming,
       accounts: mergedAccounts,
+      ...(incoming.provider === "workbuddy" ? { availableCredits: undefined, expiring7dCredits: undefined } : {}),
       ...(incoming.provider === "codex" ? { bottleneckPct: undefined } : {}),
       updatedAt: Math.max(existing.updatedAt || 0, incoming.updatedAt || 0),
     },

@@ -1760,7 +1760,7 @@ fn build_workbuddy_telemetry_snapshot() -> Value {
                 .and_then(Value::as_str)
                 .unwrap_or(id);
             let is_active = cn_uid.as_deref().is_some_and(|u| !u.is_empty() && u == uid);
-            json!({
+            let mut row = json!({
                 "id": id,
                 "name": name,
                 "email": acc.get("email").and_then(Value::as_str),
@@ -1768,7 +1768,11 @@ fn build_workbuddy_telemetry_snapshot() -> Value {
                 "isActive": is_active,
                 "status": "ok",
                 "updatedAt": now,
-            })
+            });
+            if let Some(Value::Object(summary)) = crate::commands::workbuddy::cached_credit_summary(id) {
+                row.as_object_mut().unwrap().extend(summary);
+            }
+            row
         })
         .collect();
     json!({
@@ -1909,11 +1913,14 @@ async fn execute_remote_command<R: Runtime>(
                     Ok(format!("已远程刷新 {} 个 Cursor 账号额度", list.len()))
                 }
                 "workbuddy" => {
+                    let (success, total) = crate::commands::workbuddy::refresh_remote_credits().await;
                     let _ = app.emit(
                         WORKBUDDY_UPDATED_EVENT,
                         json!({ "ts": Utc::now().timestamp_millis() }),
                     );
-                    Ok("已触发 WorkBuddy 刷新".to_string())
+                    if total == 0 { bail!("本机没有 WorkBuddy 账号"); }
+                    if success == 0 { bail!("WorkBuddy 积分刷新失败，请检查账号授权或网络"); }
+                    Ok(format!("WorkBuddy 积分刷新成功 {success}/{total}"))
                 }
                 _ => {
                     let state = app.try_state::<Arc<UnifiedAppState>>().map(|s| s.inner().clone());
