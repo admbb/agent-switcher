@@ -5,8 +5,8 @@ import type { UnifiedAccount } from "../types";
 const labels = {
   saved: "已保存到 Windows 凭据管理器",
   external: "正在使用环境变量或旧配置文件",
-  automatic: "自动授权 · 已连接本机 Antigravity Tools",
-  missing: "请启动本机 Antigravity Tools，或使用自定义客户端。",
+  automatic: "使用 Agent Switcher 内置桌面客户端",
+  missing: "未配置可用客户端。已有有效授权仍可使用，登录或刷新前请配置自定义客户端。",
 };
 type Status = keyof typeof labels;
 const field = "w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-2 text-sm";
@@ -100,7 +100,7 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
             {confirmClear ? "确认移除本机凭据" : "移除"}</button>}
           {confirmClear && <button type="button" onClick={() => setConfirmClear(false)}>取消</button>}
         </div>
-        {confirmClear && <p>移除后将使用环境变量、旧配置或本机自动授权。</p>}
+        {confirmClear && <p>移除后将使用环境变量、旧配置或发行版内置客户端（如有）。</p>}
         </details>
         {accounts.length > 0 && <div className="space-y-2 border-t border-gray-200 pt-3 dark:border-gray-700">
           <label className="block">重新绑定已有账号
@@ -109,7 +109,7 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
               {accounts.map(a => <option key={a.id} value={a.id}>{a.email || a.name} {profiles[a.id] ? " · " + profiles[a.id] : ""}</option>)}
             </select>
           </label>
-          <p>自动识别该账号的授权通道。仅在授权失效时需要重新登录。</p>
+          <p>自动识别该账号的授权通道。更换 OAuth 客户端后，原授权可能需要重新绑定。</p>
           <button type="button" className={button} disabled={!accounts.some(a => a.id === accountId) || !!clientId || !!secret || confirmClear}
             onClick={() => run("rebind")}>通过 Google 重新授权</button>
         </div>}

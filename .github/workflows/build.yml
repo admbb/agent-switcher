@@ -84,6 +84,11 @@ jobs:
       - name: Build Tauri bundle (${{ matrix.id }})
         shell: bash
         env:
+          # Only public, distributable desktop client values. These ship in the binary.
+          AS_PUBLIC_DESKTOP_ID: ${{ vars.AS_PUBLIC_DESKTOP_ID }}
+          AS_PUBLIC_DESKTOP_SECRET: ${{ vars.AS_PUBLIC_DESKTOP_SECRET }}
+          AS_PUBLIC_GCP_DESKTOP_ID: ${{ vars.AS_PUBLIC_GCP_DESKTOP_ID }}
+          AS_PUBLIC_GCP_DESKTOP_SECRET: ${{ vars.AS_PUBLIC_GCP_DESKTOP_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -203,7 +208,9 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --notes "" || true
+            notes=(--notes "")
+            if [[ -f "release-notes/$TAG.md" ]]; then notes=(--notes-file "release-notes/$TAG.md"); fi
+            gh release create "$TAG" --title "$TAG" "${notes[@]}" || true
           fi
           gh release upload "$TAG" release-assets/* --clobber
 
@@ -255,9 +262,10 @@ jobs:
                 }
               }
             }
+            const notesPath = `release-notes/${process.env.TAG}.md`;
             const manifest = {
               version: process.env.VER,
-              notes: "",
+              notes: fs.existsSync(notesPath) ? fs.readFileSync(notesPath, "utf8") : "",
               pub_date: new Date().toISOString(),
               platforms
             };
@@ -268,4 +276,4 @@ jobs:
             gh release create "$TAG" --title "$TAG" --notes ""
           fi
           gh release upload "$TAG" latest.json --clobber
-          gh release edit "$TAG" --latest --notes ""
+          gh release edit "$TAG" --latest

@@ -82,24 +82,6 @@ impl CoreDaemonService {
         }
 
         let key = Some(account.token.client_key());
-        #[cfg(windows)]
-        if !OAuthClient::has_custom_client(key)? {
-            let renewed = async {
-                let api = crate::auth::manager_api::ManagerApi::connect()?;
-                api.refresh(storage, account).await
-            }.await;
-            return match renewed {
-                Ok(updated) => {
-                    anyhow::ensure!(!rejected || updated.token.access_token != account.token.access_token,
-                        "额度接口拒绝了当前令牌，暂未取得新令牌，请稍后重试");
-                    *account = updated;
-                    Ok(true)
-                }
-                Err(e) if !rejected && account.token.usable_at(chrono::Utc::now().timestamp()) && !e.to_string().contains("invalid_grant") => Ok(false),
-                Err(e) => Err(e),
-            };
-        }
-
         // 需要刷新 AT
         if account.token.refresh_token.trim().is_empty() {
             if !rejected && account.token.usable_at(now) { return Ok(false); }

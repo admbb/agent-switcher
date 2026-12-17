@@ -1,4 +1,3 @@
-pub mod manager_api;
 #[cfg(windows)]
 pub mod windows_store;
 
@@ -118,13 +117,6 @@ impl OAuthClient {
         }
     }
 
-    pub fn has_custom_client(key: Option<&str>) -> Result<bool> {
-        #[cfg(windows)]
-        if windows_store::load(Self::client_key(key))?.is_some() { return Ok(true); }
-        let (_, id, secret, _) = Self::resolve_client_credentials(key);
-        Ok(!id.trim().is_empty() || !secret.trim().is_empty())
-    }
-
     pub fn credentials(client_key: Option<&str>) -> Result<(&'static str, String, String, bool)> {
         let key = Self::client_key(client_key);
         let gcp = key == BUILTIN_GCP_CLIENT_KEY;
@@ -134,7 +126,14 @@ impl OAuthClient {
             return validate_pair(key, id, secret, gcp);
         }
         let (_, id, secret, _) = Self::resolve_client_credentials(client_key);
-        validate_pair(key, id, secret, gcp)
+        // Desktop client identifiers are distributed with the executable.
+        // Never use a confidential web client or combine different sources.
+        let desktop = if gcp {
+            (option_env!("AS_PUBLIC_GCP_DESKTOP_ID"), option_env!("AS_PUBLIC_GCP_DESKTOP_SECRET"))
+        } else {
+            (option_env!("AS_PUBLIC_DESKTOP_ID"), option_env!("AS_PUBLIC_DESKTOP_SECRET"))
+        };
+        select_pair(key, id, secret, gcp, desktop)
     }
 
     // Legacy sources only. The ACP plugin serializes these values to disk.
@@ -144,19 +143,20 @@ impl OAuthClient {
     pub fn resolve_client_credentials(
         client_key: Option<&str>,
     ) -> (&'static str, String, String, bool) {
-        let file_cfg = load_local_oauth_client_config();
-        if Self::client_key(client_key) == BUILTIN_GCP_CLIENT_KEY {
-            let id = read_non_empty_env(ENV_GCP_CLIENT_ID).or(file_cfg.gcp_client_id);
-            let secret = read_non_empty_env(ENV_GCP_CLIENT_SECRET).or(file_cfg.gcp_client_secret);
-            return (BUILTIN_GCP_CLIENT_KEY, id.unwrap_or_default(), secret.unwrap_or_default(), true);
+        let key = Self::client_key(client_key);
+        let gcp = key == BUILTIN_GCP_CLIENT_KEY;
+        let (id_var, secret_var) = if gcp {
+            (ENV_GCP_CLIENT_ID, ENV_GCP_CLIENT_SECRET)
+        } else {
+            (ENV_STANDARD_CLIENT_ID, ENV_STANDARD_CLIENT_SECRET)
+        };
+        let (mut id, mut secret) = (read_non_empty_env(id_var), read_non_empty_env(secret_var));
+        if id.is_none() && secret.is_none() {
+            let cfg = load_local_oauth_client_config();
+            (id, secret) = if gcp { (cfg.gcp_client_id, cfg.gcp_client_secret) }
+                else { (cfg.client_id, cfg.client_secret) };
         }
-        let client_id = read_non_empty_env(ENV_STANDARD_CLIENT_ID)
-            .or(file_cfg.client_id)
-            .unwrap_or_default();
-        let client_secret = read_non_empty_env(ENV_STANDARD_CLIENT_SECRET)
-            .or(file_cfg.client_secret)
-            .unwrap_or_default();
-        (BUILTIN_STANDARD_CLIENT_KEY, client_id, client_secret, false)
+        (key, id.unwrap_or_default(), secret.unwrap_or_default(), gcp)
     }
 
     /// 构造授权 URL (对齐 Google RFC 8252 规范)
@@ -308,7 +308,7 @@ impl OAuthClient {
             .await
     }
 
-    /// 按指定客户端刷新 Access Token；若客户端不匹配则自动回退尝试另一内置官方客户端
+    /// 按指定客户端刷新 Access Token；若客户端不匹配则自动回退尝试另一已配置的客户端
     pub async fn refresh_access_token_with_client(
         &self,
         refresh_token: &str,
@@ -370,6 +370,14 @@ impl OAuthClient {
     }
 }
 
+fn select_pair(key: &'static str, id: String, secret: String, gcp: bool,
+    desktop: (Option<&str>, Option<&str>)) -> Result<(&'static str, String, String, bool)> {
+    if id.trim().is_empty() && secret.trim().is_empty() {
+        return validate_pair(key, desktop.0.unwrap_or_default().into(), desktop.1.unwrap_or_default().into(), gcp);
+    }
+    validate_pair(key, id, secret, gcp)
+}
+
 fn validate_pair(key: &'static str, id: String, secret: String, gcp: bool) -> Result<(&'static str, String, String, bool)> {
     let kind = if gcp { "企业 GCP" } else { "标准" };
     anyhow::ensure!(!id.trim().is_empty() && !secret.trim().is_empty(),
@@ -399,6 +407,16 @@ mod tests {
         let grant = oauth_failure(status, r#"{"error":"invalid_grant","detail":"private"}"#, true).to_string();
         assert!(grant.contains("授权失效") && !grant.contains("private"));
         assert!(oauth_failure(status, r#"{"error":"invalid_client"}"#, true).to_string().contains("凭据无效"));
+    }
+
+    #[test]
+    fn desktop_defaults_never_complete_partial_custom_credentials() {
+        let defaults = (Some("desktop"), Some("public-value"));
+        let key = BUILTIN_STANDARD_CLIENT_KEY;
+        assert_eq!(select_pair(key, "".into(), "".into(), false, defaults).unwrap().1, "desktop");
+        assert_eq!(select_pair(key, "own".into(), "value".into(), false, defaults).unwrap().1, "own");
+        assert!(select_pair(key, "own".into(), "".into(), false, defaults).is_err());
+        assert!(select_pair(key, "".into(), "".into(), false, (None, None)).is_err());
     }
 
     #[test]

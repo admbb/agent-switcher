@@ -508,13 +508,7 @@ impl AntigravityManager {
             .get_account(account_id)?
             .ok_or_else(|| anyhow!("Account not found: {}", account_id))?;
 
-        let renewed = CoreDaemonService::ensure_valid_token(&mut account, &self.storage, &self.oauth).await?;
-        #[cfg(windows)]
-        if renewed && !auth::OAuthClient::has_custom_client(Some(account.token.client_key()))? {
-            if let Some(summary) = account.quota.clone() { return Ok(summary); }
-        }
-        #[cfg(not(windows))]
-        let _ = renewed;
+        CoreDaemonService::ensure_valid_token(&mut account, &self.storage, &self.oauth).await?;
 
         // 2. 通过 loadCodeAssist 拉取 Project ID 与权威订阅等级 (PRO / ULTRA / ENTERPRISE / FREE)
         let (fetched_pid, fetched_tier, fetched_raw_tier) = self
@@ -1349,10 +1343,6 @@ impl AntigravityManager {
         anyhow::ensure!(expected_id.is_none() || account.is_some(), "找不到待绑定账号");
         let gcp = account.as_ref().map(|a| a.token.is_gcp_client()).or(gcp);
         let key = gcp.map(|v| if v { auth::BUILTIN_GCP_CLIENT_KEY } else { auth::BUILTIN_STANDARD_CLIENT_KEY });
-        #[cfg(windows)]
-        if !auth::OAuthClient::has_custom_client(key)? {
-            return auth::manager_api::ManagerApi::connect()?.login(&self.storage, account.as_ref(), gcp, open_url).await;
-        }
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use sha2::{Digest, Sha256};
         let credentials = auth::OAuthClient::credentials(key)?;

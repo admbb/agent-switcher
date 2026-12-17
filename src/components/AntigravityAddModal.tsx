@@ -162,11 +162,11 @@ export function AntigravityAddModal({
                     通过 Google 登录 Antigravity，已有账号可直接切换。
                   </p>
                   <p className="text-xs text-gray-400 dark:text-gray-500">
-                    Windows 可使用本机运行的 Antigravity Tools 完成授权，无需填写密钥。自定义凭据可在设置中管理。
+                    Agent Switcher 将打开 Google 授权页面。Windows 可在设置中配置自定义客户端。
                   </p>
                   <select aria-label="授权通道" className="w-full rounded-lg border p-2 dark:bg-gray-900"
                     value={channel} onChange={e => setChannel(e.target.value)}>
-                    <option value="auto">自动（跟随本机授权设置）</option>
+                    <option value="auto">默认（标准账号）</option>
                     <option value="standard">标准 Google 登录</option>
                     <option value="gcp">企业 Google Cloud / Vertex AI</option>
                   </select>

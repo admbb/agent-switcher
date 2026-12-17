@@ -190,7 +190,11 @@ pub fn antigravity_oauth_settings(
         if let Some((id, secret)) = pair {
             return Ok(if id.trim().is_empty() || secret.trim().is_empty() { "missing" } else { "saved" }.into());
         }
-        Ok(if OAuthClient::credentials(Some(key)).is_ok() { "external" } else if am_core::auth::manager_api::ManagerApi::connect().is_ok() { "automatic" } else { "missing" }.into())
+        let (_, id, secret, _) = OAuthClient::resolve_client_credentials(Some(key));
+        let status = if OAuthClient::credentials(Some(key)).is_err() { "missing" }
+            else if !id.is_empty() && !secret.is_empty() { "external" }
+            else { "automatic" };
+        Ok(status.into())
     }
     #[cfg(not(windows))]
     {
