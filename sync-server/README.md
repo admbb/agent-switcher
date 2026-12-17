@@ -1,6 +1,6 @@
-# Agent Switcher 同步服务 2.3.4
+# Agent Switcher 同步服务 2.3.5
 
-使用 Docker Hub 镜像的部署请保留原仓库名、密钥和数据卷，将标签改为 `v2.3.4` 或 `latest`，在原 Compose 项目目录执行 `docker compose pull && docker compose up -d`。下方构建步骤仅适用于源码部署。
+使用 Docker Hub 镜像的部署请保留原仓库名、密钥和数据卷，将标签改为 `v2.3.5` 或 `latest`，在原 Compose 项目目录执行 `docker compose pull && docker compose up -d`。下方构建步骤仅适用于源码部署。
 
 桌面端 v0.2.32 开启状态上报后，先在 WorkBuddy 面板刷新积分，等待下一次上报。也可以选择已允许远程控制的设备，从网页点击 WorkBuddy 的远程刷新。没有采集记录时不显示为零积分。
 
@@ -8,7 +8,7 @@
 
 1. 先备份原服务的 Compose 配置和 /data。保留原有 SYNC_TOKEN、READ_TOKEN、SYNC_PORT 和数据卷映射。不要把旧数据目录替换成空目录。
 2. 将本包解压到单独的构建目录。在此目录的 .env 中设置 SYNC_TOKEN。使用旧服务时沿用原有密钥。若之前使用命名卷或绝对路径，请将 docker-compose.yml 中的 ./data 替换为原映射。新建服务可用 openssl rand -hex 24 生成随机密钥。
-3. 执行 docker compose build，然后在原项目中使用更新后的配置执行 docker compose up -d。保持容器名和项目名一致，避免与原服务争用端口。用浏览器打开 http://服务器地址:8787/health 核对 version 为 2.3.4。
+3. 执行 docker compose build，然后在原项目中使用更新后的配置执行 docker compose up -d。保持容器名和项目名一致，避免与原服务争用端口。用浏览器打开 http://服务器地址:8787/health 核对 version 为 2.3.5。
 4. 各台电脑升级到 0.2.32，连接同一台同步服务。在局域网同步设置中启用同步、多客户端协调刷新和状态上报，分别设置不同的设备名称。账号库的自动合并由原有自动同步开关控制。
 5. 在网页总览查看 Codex 自动协调。关闭网页后，服务仍会协调在线客户端发起的额度查询。没有客户端在线时保留上次结果。
 
