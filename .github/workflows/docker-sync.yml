@@ -10,7 +10,7 @@ on:
       tag:
         description: Extra image tag
         required: false
-        default: v2.3.3
+        default: v2.3.4
   push:
     branches:
       - main
@@ -38,7 +38,7 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           IMAGE_NAME: ${{ inputs.image_name || 'agent-switcher-sync' }}
-          EXTRA_TAG: ${{ inputs.tag || 'v2.3.3' }}
+          EXTRA_TAG: ${{ inputs.tag || 'v2.3.4' }}
         run: |
           if [ -z "$DOCKERHUB_USERNAME" ]; then
             echo "DOCKERHUB_USERNAME secret is empty" >&2

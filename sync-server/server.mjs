@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.3";
+const SERVICE_VERSION = "2.3.4";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -796,6 +796,7 @@ export function createSyncServer(options = {}) {
             online: now - (d.lastSeenAt || 0) <= 90,
             remoteControl: typeof d.remoteControl === "boolean" && now - (d.remoteControlUpdatedAt || 0) <= 90 ? d.remoteControl : null,
             providers: Array.isArray(d.providers) ? d.providers : [],
+            activeAccounts: d.activeAccounts || {},
           }));
           devices.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 
@@ -879,6 +880,15 @@ export function createSyncServer(options = {}) {
           for (const key of SUPPORTED_PROVIDERS) {
             if (providersIn[key] && typeof providersIn[key] === "object") {
               const incoming = normalizeProviderSnapshot(key, providersIn[key], deviceName);
+              if (Array.isArray(providersIn[key].accounts)) {
+                const active = incoming.accounts.filter(a => a.isActive).map(a => ({
+                  id: a.id, name: a.name, email: a.email, planType: a.planType,
+                }));
+                telemetry.devices[deviceId].activeAccounts = {
+                  ...(telemetry.devices[deviceId].activeAccounts || {}),
+                  [key]: { accounts: active, updatedAt: ts },
+                };
+              }
               telemetry.providers[key] = mergeProviderTelemetry(telemetry.providers[key], incoming);
             }
           }

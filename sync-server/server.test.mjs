@@ -63,6 +63,31 @@ test("remote control state is reported, retained and gates command delivery", as
   }
 });
 
+test("active accounts remain associated with each reporting device", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const post = async (body) => (await fetch(ctx.baseUrl + "/api/v1/telemetry/report", {
+    method: "POST", headers, body: JSON.stringify(body),
+  })).json();
+  const get = async () => (await (await fetch(ctx.baseUrl + "/api/v1/coord/devices", { headers })).json()).devices;
+  try {
+    await post({ deviceId: "a", providers: { codex: { accounts: [{ id: "one", name: "Alice", isActive: true, access_token: "secret" }] } } });
+    await post({ deviceId: "b", providers: { codex: { accounts: [{ id: "two", name: "Bob", isActive: true }] } } });
+    let devices = await get();
+    assert.equal(devices.find(d => d.deviceId === "a").activeAccounts.codex.accounts[0].name, "Alice");
+    assert.equal(devices.find(d => d.deviceId === "b").activeAccounts.codex.accounts[0].name, "Bob");
+    assert.ok(!JSON.stringify(devices).includes("secret"));
+    await post({ deviceId: "a", providers: { cursor: { accounts: [] } } });
+    devices = await get();
+    assert.equal(devices.find(d => d.deviceId === "a").activeAccounts.codex.accounts[0].name, "Alice");
+    assert.deepEqual(devices.find(d => d.deviceId === "a").activeAccounts.cursor.accounts, []);
+    await post({ deviceId: "a", providers: { codex: { accounts: [] } } });
+    assert.deepEqual((await get()).find(d => d.deviceId === "a").activeAccounts.codex.accounts, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("sync-server health, auth, push/pull, conflict 409, force overwrite, and history pruning", async () => {
   const ctx = await startTestServer({ maxHistory: 2 });
   const authHeaders = {

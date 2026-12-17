@@ -156,6 +156,10 @@
     .control-badge.enabled { background: var(--green-bg); color: var(--green-fg); }
     .control-badge.disabled { background: var(--amber-bg); color: var(--amber-fg); }
     .device-chip.selected .control-badge { background: var(--primary-fg); color: var(--primary); }
+    .device-account-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 10px 0 0; }
+    .device-account { background: var(--muted); color: var(--text); border-radius: 7px; padding: 4px 8px; font-size: 11px; }
+    .device-account b { color: var(--sub); margin-right: 5px; }
+    .device-account small { color: var(--sub); margin-left: 5px; }
   </style>
 </head>
 <body>
@@ -461,14 +465,23 @@
         devs
           .map(
             (d) =>
-              `<button class="device-chip ${state.selectedDevice === d.deviceId ? "selected" : ""}" data-dev="${esc(d.deviceId)}">
+              `<div class="card" style="padding:10px;min-width:210px;flex:1">
+              <button class="device-chip ${state.selectedDevice === d.deviceId ? "selected" : ""}" data-dev="${esc(d.deviceId)}">
                 <span class="dot ${d.online ? "ok" : ""}"></span>
                 <span>${esc(d.deviceName)}</span>
                 <span class="control-badge ${d.remoteControl === true ? "enabled" : d.remoteControl === false ? "disabled" : ""}"
                   title="${d.remoteControl === true ? "该设备允许远程控制" : d.remoteControl === false ? "该设备已关闭远程控制" : "尚未收到控制状态，请检查客户端版本和连接"}"
                   aria-label="${d.remoteControl === true ? "远程控制已开启" : d.remoteControl === false ? "远程控制已关闭" : "远程控制状态未知"}">${d.remoteControl === true ? "可控制" : d.remoteControl === false ? "已关闭" : "未上报"}</span>
                 <span style="font-size:10px;opacity:.75;">${relTime(d.lastSeenAt)}</span>
-              </button>`
+              </button>
+              <div class="device-account-list">
+                ${PROVIDERS.map(({key, name}) => {
+                  const sample = d.activeAccounts?.[key];
+                  if (!sample) return `<span class="device-account"><b>${esc(name)}</b>未上报</span>`;
+                  const names = sample.accounts.length ? sample.accounts.map(a => a.email || a.name || a.id).join("、") : "未检测到";
+                  return `<span class="device-account"><b>${esc(name)}</b>${esc(names)}<small>${d.online ? "" : "离线 · "}${esc(relTime(sample.updatedAt))}</small></span>`;
+                }).join("")}
+              </div></div>`
           )
           .join("") +
         `<button class="device-chip ${state.selectedDevice === "all" ? "selected" : ""}" data-dev="all">全部在线设备</button>`;
