@@ -456,6 +456,7 @@
               `<button class="device-chip ${state.selectedDevice === d.deviceId ? "selected" : ""}" data-dev="${esc(d.deviceId)}">
                 <span class="dot ${d.online ? "ok" : ""}"></span>
                 <span>${esc(d.deviceName)}</span>
+                <span style="font-size:11px;">${d.remoteControl === true ? "控制已开启" : d.remoteControl === false ? "控制已关闭" : "控制状态未知"}</span>
                 <span style="font-size:10px;opacity:.75;">${relTime(d.lastSeenAt)}</span>
               </button>`
           )
@@ -555,7 +556,7 @@
       const devSel = document.getElementById("ctrlDevice");
       const prevDev = devSel.value || state.selectedDevice;
       devSel.innerHTML =
-        devs.map((d) => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)} (${d.online ? "在线" : "离线"})</option>`).join("") +
+        devs.map((d) => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)}（${d.online ? "在线" : "离线"} · ${d.remoteControl === true ? "控制已开启" : d.remoteControl === false ? "控制已关闭" : "控制状态未知"}）</option>`).join("") +
         '<option value="all">全部在线设备</option>';
       if (prevDev) devSel.value = prevDev;
 

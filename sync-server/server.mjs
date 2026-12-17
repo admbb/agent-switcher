@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.1";
+const SERVICE_VERSION = "2.3.2";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -794,6 +794,7 @@ export function createSyncServer(options = {}) {
             deviceName: d.deviceName || id,
             lastSeenAt: d.lastSeenAt || null,
             online: now - (d.lastSeenAt || 0) <= 90,
+            remoteControl: typeof d.remoteControl === "boolean" && now - (d.remoteControlUpdatedAt || 0) <= 90 ? d.remoteControl : null,
             providers: Array.isArray(d.providers) ? d.providers : [],
           }));
           devices.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
@@ -869,6 +870,7 @@ export function createSyncServer(options = {}) {
           const telemetry = await loadTelemetry();
           const ts = nowSec();
           telemetry.devices[deviceId] = {
+            ...(telemetry.devices[deviceId] || {}),
             deviceName,
             lastSeenAt: ts,
             providers: Object.keys(providersIn).filter((k) => SUPPORTED_PROVIDERS.includes(k)),
@@ -1142,6 +1144,7 @@ export function createSyncServer(options = {}) {
       if (req.method === "GET" && pathname === "/api/v1/coord/commands") {
         const deviceId = String(url.searchParams.get("deviceId") || "").trim().slice(0, 128);
         const deviceName = String(url.searchParams.get("deviceName") || deviceId).trim().slice(0, 128);
+        const remoteControl = url.searchParams.get("remoteControl");
         if (!deviceId) {
           sendJson(res, 400, { error: "missing_device_id" });
           return;
@@ -1154,10 +1157,13 @@ export function createSyncServer(options = {}) {
             ...(telemetry.devices[deviceId] || {}),
             deviceName,
             lastSeenAt: now,
+            ...(remoteControl === "true" || remoteControl === "false"
+              ? { remoteControl: remoteControl === "true", remoteControlUpdatedAt: now } : {}),
           };
           await atomicWriteJson(telemetryFile, telemetry);
 
           const commands = await loadCommands();
+          if (remoteControl === "false") return [];
           return commands.filter((cmd) => {
             if (!cmd || cmd.status !== "pending" || cmd.expiresAt <= now) return false;
             if (cmd.targetDeviceId === deviceId) return true;

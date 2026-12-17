@@ -2008,7 +2008,6 @@ pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
         loop {
             let cfg = load_sync_config();
             if cfg.enabled
-                && cfg.allow_remote_control
                 && !cfg.server_url.trim().is_empty()
                 && !cfg.auth_token.trim().is_empty()
             {
@@ -2017,7 +2016,7 @@ pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
                 {
                     let dev = urlencoding::encode(&cfg.device_name);
                     let url = format!(
-                        "{base}/api/v1/coord/commands?deviceId={dev}&deviceName={dev}"
+                        "{base}/api/v1/coord/commands?deviceId={dev}&deviceName={dev}&remoteControl={}", cfg.allow_remote_control
                     );
                     if let Ok(resp) = client
                         .get(&url)
@@ -2027,8 +2026,9 @@ pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
                     {
                         if resp.status().is_success() {
                             if let Ok(body) = resp.json::<Value>().await {
-                                if let Some(cmds) = body.get("commands").and_then(Value::as_array) {
+                                if let Some(cmds) = body.get("commands").and_then(Value::as_array).filter(|_| cfg.allow_remote_control && load_sync_config().enabled && load_sync_config().allow_remote_control) {
                                     for cmd in cmds {
+                                        if !load_sync_config().allow_remote_control || !load_sync_config().enabled { break; }
                                         let Some(cmd_id) = cmd.get("id").and_then(Value::as_str) else {
                                             continue;
                                         };

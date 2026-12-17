@@ -39,6 +39,30 @@ function makeEnvelope(label) {
   };
 }
 
+test("remote control state is reported, retained and gates command delivery", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const get = async (path) => (await fetch(ctx.baseUrl + path, { headers })).json();
+  const post = async (path, body) => (await fetch(ctx.baseUrl + path, {
+    method: "POST", headers, body: JSON.stringify(body),
+  })).json();
+  try {
+    await get("/api/v1/coord/commands?deviceId=old");
+    let devices = (await get("/api/v1/coord/devices")).devices;
+    assert.equal(devices.find(d => d.deviceId === "old").remoteControl, null);
+    await get("/api/v1/coord/commands?deviceId=pc&remoteControl=true");
+    assert.equal((await get("/api/v1/coord/devices")).devices.find(d => d.deviceId === "pc").remoteControl, true);
+    await post("/api/v1/telemetry/report", { deviceId: "pc", providers: {} });
+    assert.equal((await get("/api/v1/coord/devices")).devices.find(d => d.deviceId === "pc").remoteControl, true);
+    await post("/api/v1/coord/command", { targetDeviceId: "pc", action: "refresh_all", provider: "codex" });
+    assert.equal((await get("/api/v1/coord/commands?deviceId=pc&remoteControl=false")).commands.length, 0);
+    assert.equal((await get("/api/v1/coord/devices")).devices.find(d => d.deviceId === "pc").remoteControl, false);
+    assert.equal((await get("/api/v1/coord/commands?deviceId=pc&remoteControl=true")).commands.length, 1);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("sync-server health, auth, push/pull, conflict 409, force overwrite, and history pruning", async () => {
   const ctx = await startTestServer({ maxHistory: 2 });
   const authHeaders = {
