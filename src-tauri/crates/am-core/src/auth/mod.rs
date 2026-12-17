@@ -1,3 +1,4 @@
+pub mod manager_api;
 #[cfg(windows)]
 pub mod windows_store;
 
@@ -115,6 +116,13 @@ impl OAuthClient {
         } else {
             BUILTIN_STANDARD_CLIENT_KEY
         }
+    }
+
+    pub fn has_custom_client(key: Option<&str>) -> Result<bool> {
+        #[cfg(windows)]
+        if windows_store::load(Self::client_key(key))?.is_some() { return Ok(true); }
+        let (_, id, secret, _) = Self::resolve_client_credentials(key);
+        Ok(!id.trim().is_empty() || !secret.trim().is_empty())
     }
 
     pub fn credentials(client_key: Option<&str>) -> Result<(&'static str, String, String, bool)> {
@@ -319,12 +327,8 @@ impl OAuthClient {
         {
             Ok(info) => Ok(info),
             Err((status, body)) => {
-                let lower = body.to_ascii_lowercase();
-                let is_client_mismatch = status == reqwest::StatusCode::BAD_REQUEST
-                    || status == reqwest::StatusCode::UNAUTHORIZED
-                    || status == reqwest::StatusCode::FORBIDDEN
-                    || lower.contains("unauthorized_client")
-                    || lower.contains("invalid_client");
+                let is_client_mismatch = client_key.is_none() && serde_json::from_str::<serde_json::Value>(&body)
+                    .ok().is_some_and(|v| matches!(v["error"].as_str(), Some("unauthorized_client" | "invalid_client")));
                 let other = if primary.3 { BUILTIN_STANDARD_CLIENT_KEY } else { BUILTIN_GCP_CLIENT_KEY };
                 if let Some(fallback) = is_client_mismatch.then(|| Self::credentials(Some(other)).ok()).flatten() {
                     if let Ok(info) = self

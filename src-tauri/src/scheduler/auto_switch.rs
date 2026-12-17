@@ -4,8 +4,13 @@ use crate::{providers::*, state::UnifiedAppState};
 pub fn evaluate_switch_trigger(account: &UnifiedAccount, config: &AutoSwitchConfig, now: i64, passive: Option<&str>) -> bool {
     match account.provider {
         ProviderKind::Codex => {
-            passive.is_some_and(|s| super::poller::detect_codex_usage_limit_in_log(s).is_some())
-                || account.status == AccountStatus::RateLimited
+            if passive.is_some_and(|s| super::poller::detect_codex_usage_limit_in_log(s).is_some()) {
+                return true;
+            }
+            if account.status == AccountStatus::Error {
+                return false;
+            }
+            account.status == AccountStatus::RateLimited
                 || account.quotas.iter().any(|q| {
                     (q.id == "codex_weekly" && q.remaining_pct <= 2.0)
                         || (q.id == "codex_5h" && q.remaining_pct <= config.threshold_pct
@@ -84,6 +89,15 @@ mod tests {
         }
         a.provider = ProviderKind::Codex;
         assert!(evaluate_switch_trigger(&a, &c, 1000, None));
+    }
+    #[test]
+    fn stale_quota_does_not_trigger_or_qualify_for_automatic_switching() {
+        let mut stale = account("cached", 0.0);
+        stale.status = AccountStatus::Error;
+        let config = AutoSwitchConfig::default();
+        assert!(!evaluate_switch_trigger(&stale, &config, 1000, None));
+        stale.bottleneck_pct = Some(90.0);
+        assert!(select_best_candidate(&[stale], "active", &config, 1000, &HashMap::new()).is_none());
     }
     #[test]
     fn critical_reset_protection() {

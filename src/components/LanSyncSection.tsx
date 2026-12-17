@@ -387,7 +387,7 @@ export function LanSyncSection() {
               }
               className="h-3.5 w-3.5 accent-emerald-600"
             />
-            多客户端协调防重复刷新（其他电脑刚刷新过时直接复用 Docker 缓存，避免浪费限额）
+            多客户端协调刷新（Codex 按账号共享额度，需要同时开启下方状态上报）
           </label>
           <label className="flex items-center gap-1.5 text-xs text-gray-800 dark:text-gray-200">
             <input
@@ -399,7 +399,7 @@ export function LanSyncSection() {
               }
               className="h-3.5 w-3.5 accent-emerald-600"
             />
-            向 Docker 上报非敏感额度汇总（供 Home Assistant / 其他设备 API 查询，不含 Token）
+            向 Docker 上报账号名称、邮箱和额度（供局域网设备复用，不含登录令牌）
           </label>
         </div>
 

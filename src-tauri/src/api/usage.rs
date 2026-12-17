@@ -81,7 +81,7 @@ pub async fn get_account_usage(account: &StoredAccount) -> Result<UsageInfo> {
             credits_balance: None,
             error: Some("Usage info not available for API key accounts".to_string()),
         }),
-        AuthData::ChatGPT { .. } => get_usage_with_chatgpt_auth(account).await,
+        AuthData::ChatGPT { .. } => super::quota_cache::fetch(account).await,
     }
 }
 
@@ -137,7 +137,7 @@ pub async fn fetch_chatgpt_account_metadata(
     })
 }
 
-async fn get_usage_with_chatgpt_auth(account: &StoredAccount) -> Result<UsageInfo> {
+pub(super) async fn get_usage_with_chatgpt_auth(account: &StoredAccount) -> Result<UsageInfo> {
     let fresh_account = ensure_chatgpt_tokens_fresh(account).await?;
     let (access_token, chatgpt_account_id) = extract_chatgpt_auth(&fresh_account)?;
 
@@ -368,6 +368,7 @@ async fn send_chatgpt_get_request(
 
     client
         .get(url)
+        .timeout(std::time::Duration::from_secs(20))
         .headers(headers)
         .send()
         .await

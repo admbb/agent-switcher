@@ -10,11 +10,11 @@ services:
     environment:
       # 必须修改为你自己的高强度随机密钥（客户端设置中的“访问密钥”须与此一致）
       # 可用 `openssl rand -hex 24` 生成
-      SYNC_TOKEN: "${SYNC_TOKEN:-change-me-please}"
+      SYNC_TOKEN: "${SYNC_TOKEN:?请在 .env 中设置原有访问密钥或新建随机密钥}"
       # 可选：给 Home Assistant / 其他外部设备专用的只读 API 密钥（留空则直接用 SYNC_TOKEN 读取）
       READ_TOKEN: "${READ_TOKEN:-}"
-      # 多客户端协调防重复刷新最小间隔（秒），同一平台在该窗口内只允许一台设备刷新
-      COORD_MIN_INTERVAL_SECS: "${COORD_MIN_INTERVAL_SECS:-55}"
+      # 多客户端协调防重复刷新最小间隔（秒），Codex 按账号协调，最短 60 秒
+      COORD_MIN_INTERVAL_SECS: "${COORD_MIN_INTERVAL_SECS:-60}"
       PORT: "8787"
       DATA_DIR: "/data"
       MAX_HISTORY: "20"

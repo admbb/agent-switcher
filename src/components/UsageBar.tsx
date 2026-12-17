@@ -297,7 +297,7 @@ export function UsageBar({
   const resolvedQuotas =
     quotas && quotas.length > 0
       ? quotas
-      : usage && !usage.error
+      : usage
         ? buildFallbackQuotas(usage)
         : [];
 
@@ -314,7 +314,7 @@ export function UsageBar({
     );
   }
 
-  if (usage?.error) {
+  if (usage?.error && resolvedQuotas.length === 0) {
     const { title, message } = localizeUsageError(usage.error);
     return (
       <div className="py-1 text-xs text-gray-500 dark:text-gray-400" role="status">
@@ -388,6 +388,9 @@ export function UsageBar({
 
   return (
     <div className="space-y-2">
+      {(usage?.error || statusReason)?.startsWith("缓存") && (
+        <div className="text-xs text-amber-600 dark:text-amber-400" role="status">{usage?.error || statusReason}</div>
+      )}
       {resolvedQuotas.map((metric) => (
         <QuotaMetricBar key={metric.id} metric={metric} />
       ))}

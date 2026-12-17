@@ -94,6 +94,31 @@ pub struct TokenInfo {
     pub is_gcp_tos: Option<bool>,
 }
 
+impl TokenInfo {
+    pub fn usable_at(&self, now: i64) -> bool {
+        !self.access_token.trim().is_empty() && self.expiry_timestamp.unwrap_or_default() > now
+    }
+
+    pub fn is_gcp_client(&self) -> bool {
+        self.is_gcp_tos == Some(true) || crate::auth::OAuthClient::client_key(self.oauth_client_key.as_deref()) == crate::auth::BUILTIN_GCP_CLIENT_KEY
+    }
+
+    pub fn client_key(&self) -> &'static str {
+        if self.is_gcp_client() { crate::auth::BUILTIN_GCP_CLIENT_KEY } else { crate::auth::BUILTIN_STANDARD_CLIENT_KEY }
+    }
+}
+
+#[test]
+fn standard_enterprise_alias_is_not_vertex() {
+    let mut t = TokenInfo { oauth_client_key: Some("antigravity_enterprise".into()), ..Default::default() };
+    assert!(!t.is_gcp_client());
+    t.is_gcp_tos = Some(true);
+    assert!(t.is_gcp_client());
+    t.is_gcp_tos = None;
+    t.oauth_client_key = Some("antigravity_gcp".into());
+    assert!(t.is_gcp_client());
+}
+
 /// 账号实体 (存储在 ~/.antigravity_tools/accounts/<id>.json)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {

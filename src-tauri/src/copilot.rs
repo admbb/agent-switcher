@@ -809,7 +809,7 @@ pub async fn copilot_refresh_quota<R: Runtime>(
             .ok_or_else(|| format!("未找到 Copilot 账号: {account_id}"));
     }
     let lease_id = match lease {
-        crate::sync::RefreshLeaseDecision::Proceed { lease_id } => lease_id,
+        crate::sync::RefreshLeaseDecision::Proceed { lease_id, .. } => lease_id,
         _ => None,
     };
 
@@ -856,7 +856,7 @@ pub async fn copilot_refresh_all<R: Runtime>(
         return Ok(list_copilot_views());
     }
     let lease_id = match lease {
-        crate::sync::RefreshLeaseDecision::Proceed { lease_id } => lease_id,
+        crate::sync::RefreshLeaseDecision::Proceed { lease_id, .. } => lease_id,
         _ => None,
     };
 

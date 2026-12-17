@@ -48,7 +48,7 @@ export interface UseUnifiedStateResult {
     force?: boolean
   ) => Promise<SwitchReceipt>;
   dismissPendingSwitch: (provider: ProviderKind) => Promise<void>;
-  startAntigravityOAuth: () => Promise<UnifiedAccount>;
+  startAntigravityOAuth: (gcp?: boolean) => Promise<UnifiedAccount>;
   importAntigravityRefreshToken: (
     refreshToken: string,
     label?: string | null
@@ -437,8 +437,8 @@ export function useUnifiedState(): UseUnifiedStateResult {
     }
   }, []);
 
-  const startAntigravityOAuth = useCallback(async (): Promise<UnifiedAccount> => {
-    const account = await invokeBackend<UnifiedAccount>("start_antigravity_oauth", {});
+  const startAntigravityOAuth = useCallback(async (gcp?: boolean): Promise<UnifiedAccount> => {
+    const account = await invokeBackend<UnifiedAccount>("start_antigravity_oauth", { gcp });
     await refreshProvider("antigravity");
     return account;
   }, [refreshProvider]);

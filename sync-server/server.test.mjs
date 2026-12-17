@@ -350,3 +350,65 @@ test("multi-client refresh coordination deduplicates refreshes and serves Home A
     await ctx.close();
   }
 });
+
+test("Codex coordination serializes same-account claims, shares samples and backs off failures", async () => {
+  const ctx = await startTestServer({ coordMinIntervalSecs: 180 });
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const scope = "usage-" + "a".repeat(64);
+  const other = "usage-" + "b".repeat(64);
+  const post = async (route, body) => {
+    const res = await fetch(ctx.baseUrl + "/api/v1/" + route, {
+      method: "POST", headers,
+      body: JSON.stringify({ provider: "codex", deviceId: "work", scope, ...body }),
+    });
+    return res.json();
+  };
+  const claim = (extra = {}) => post("coord/claim-refresh", { force: true, minIntervalSecs: 5, ...extra });
+  const complete = (extra) => post("coord/complete-refresh", extra);
+  try {
+    const batch = await Promise.all(Array.from({ length: 12 }, (_, i) => claim({ deviceId: "pc-" + (i % 3) })));
+    assert.equal(batch.filter(x => x.granted).length, 1);
+    assert.equal(batch.filter(x => x.reason === "in_flight").length, 11);
+    const i = batch.findIndex(x => x.granted);
+    const deviceId = "pc-" + (i % 3);
+    const leaseId = batch[i].leaseId;
+    assert.equal((await complete({ deviceId, leaseId: "old" })).error, "invalid_lease");
+    const second = await claim({ scope: other });
+    assert.equal(second.granted, true);
+    await complete({ deviceId, leaseId, snapshot: { accounts: [{
+      id: "acc", access_token: "never-share", bottleneckPct: 70,
+      quotas: [{ id: "codex_5h", remainingPct: 70, resetAt: 12345 }],
+    }] } });
+    const cached = await claim();
+    assert.equal(cached.reason, "fresh_cache");
+    assert.ok(cached.retryAfterSecs > 170);
+    assert.equal(cached.cachedProvider.quotaSample.quotas[0].remainingPct, 70);
+    assert.ok(!JSON.stringify(cached).includes("never-share"));
+    await complete({ scope: other, leaseId: second.leaseId, success: false });
+    const retry = await claim({ scope: other });
+    assert.equal(retry.reason, "retry_backoff");
+    assert.equal(retry.cachedProvider.quotaSample, null);
+    await post("telemetry/report", { providers: { codex: { accounts: [{ id: "acc", quotas: [] }] } } });
+    const data = await (await fetch(ctx.baseUrl + "/api/v1/telemetry", { headers })).json();
+    assert.equal(data.providers.codex.accounts[0].quotas[0].remainingPct, 70);
+    assert.equal(data.providers.codex.accounts[0].updatedAt, cached.cachedProvider.quotaSample.updatedAt);
+    assert.ok(!JSON.stringify(data).includes("never-share"));
+    // Move the persisted window into the past without sleeping or changing the system clock.
+    const file = path.join(ctx.tmpDir, "telemetry.json");
+    const onDisk = JSON.parse(await fs.readFile(file, "utf8"));
+    onDisk.lastRefreshByScope["codex:" + scope].at -= 181;
+    await fs.writeFile(file, JSON.stringify(onDisk));
+    const again = await claim();
+    assert.equal(again.granted, true);
+    const status = await (await fetch(ctx.baseUrl + "/api/v1/coord/status", { headers })).json();
+    assert.equal(status.codexIntervalSecs, 180);
+    assert.equal(status.activeLeases.length, 1);
+    assert.equal(status.activeLeases[0].leaseId, undefined);
+    await complete({leaseId: again.leaseId, success: false});
+    const afterFailure = await claim({deviceId: "pc-new"});
+    assert.equal(afterFailure.reason, "retry_backoff");
+    assert.deepEqual(afterFailure.cachedProvider.quotaSample, cached.cachedProvider.quotaSample);
+  } finally {
+    await ctx.close();
+  }
+});

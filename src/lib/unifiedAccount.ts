@@ -125,7 +125,7 @@ function inferCodexStatusFromError(error: string): AccountStatus {
 }
 
 function buildCodexQuotas(usage: UsageInfo | undefined): QuotaMetric[] {
-  if (!usage || usage.error) return [];
+  if (!usage) return [];
 
   const quotas: QuotaMetric[] = [];
   if (

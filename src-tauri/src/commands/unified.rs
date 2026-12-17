@@ -90,8 +90,8 @@ pub async fn dismiss_pending_switch(app: AppHandle, state: Shared<'_>, provider:
 #[tauri::command]
 pub async fn get_synced_state(state: Shared<'_>) -> Result<StateSyncedPayload, String> { Ok(state.build_synced_payload().await) }
 #[tauri::command]
-pub async fn start_antigravity_oauth(app: AppHandle, state: Shared<'_>, account_id: Option<String>) -> Result<UnifiedAccount, String> {
-    let result = state.antigravity.start_oauth(account_id.as_deref()).await.map_err(|e| e.to_string())?;
+pub async fn start_antigravity_oauth(app: AppHandle, state: Shared<'_>, account_id: Option<String>, gcp: Option<bool>) -> Result<UnifiedAccount, String> {
+    let result = state.antigravity.start_oauth(account_id.as_deref(), gcp).await.map_err(|e| e.to_string())?;
     state.emit_state_synced(&app).await;
     Ok(result)
 }
@@ -157,6 +157,22 @@ pub async fn refresh_all_accounts_usage(app: AppHandle) -> Result<Vec<crate::typ
 }
 
 #[tauri::command]
+pub fn antigravity_auth_profiles(state: Shared<'_>) -> Result<std::collections::HashMap<String, String>, String> {
+    let accounts = state.antigravity.manager().list_full_accounts().map_err(|e| e.to_string())?;
+    Ok(accounts.into_iter().map(|a| {
+        let label = if a.token.is_gcp_client() {
+            "企业 · GCP"
+        } else if a.quota.as_ref().and_then(|q| q.subscription_tier.as_deref())
+            .is_some_and(|tier| tier.to_ascii_lowercase().contains("enterprise")) {
+            "企业 · 标准授权"
+        } else {
+            "标准授权"
+        };
+        (a.id, label.to_owned())
+    }).collect())
+}
+
+#[tauri::command]
 pub fn antigravity_oauth_settings(
     gcp: bool, action: String, client_id: Option<String>, client_secret: Option<String>,
 ) -> Result<String, String> {
@@ -174,7 +190,7 @@ pub fn antigravity_oauth_settings(
         if let Some((id, secret)) = pair {
             return Ok(if id.trim().is_empty() || secret.trim().is_empty() { "missing" } else { "saved" }.into());
         }
-        Ok(if OAuthClient::credentials(Some(key)).is_ok() { "external" } else { "missing" }.into())
+        Ok(if OAuthClient::credentials(Some(key)).is_ok() { "external" } else if am_core::auth::manager_api::ManagerApi::connect().is_ok() { "automatic" } else { "missing" }.into())
     }
     #[cfg(not(windows))]
     {

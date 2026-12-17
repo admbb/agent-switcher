@@ -1725,8 +1725,8 @@ function App() {
     }
   };
 
-  const handleAgStartOAuth = async () => {
-    const account = await startAntigravityOAuth();
+  const handleAgStartOAuth = async (gcp?: boolean) => {
+    const account = await startAntigravityOAuth(gcp);
     showWarmupToast(`已添加 Antigravity 账号 ${account.email || account.name}。`);
     return account;
   };

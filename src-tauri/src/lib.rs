@@ -92,6 +92,7 @@ pub fn run() {
             commands::unified::confirm_pending_switch,
             commands::unified::dismiss_pending_switch,
             commands::unified::get_synced_state,
+            commands::unified::antigravity_auth_profiles,
             commands::unified::antigravity_oauth_settings,
             commands::unified::start_antigravity_oauth,
             commands::unified::import_antigravity_refresh_token,

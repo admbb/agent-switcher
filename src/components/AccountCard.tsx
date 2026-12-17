@@ -506,7 +506,7 @@ export function AccountCard({
       {/* Last refresh time & unified subscription expiry */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-3">
         <div className="text-gray-400 dark:text-gray-500">
-          上次更新：{formatLastRefresh(lastRefresh)}
+          {(codexUsage?.error || account.statusReason)?.startsWith("缓存") ? "上次成功的额度" : `上次更新：${formatLastRefresh(lastRefresh)}`}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <SubscriptionExpiryBadge

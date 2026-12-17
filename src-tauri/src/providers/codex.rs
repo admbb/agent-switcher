@@ -114,7 +114,7 @@ pub fn map_account(account: &StoredAccount, active_id: Option<&str>, usage: Opti
     let quotas = usage.map(map_usage).unwrap_or_default();
     let reason = usage.and_then(|u| u.error.clone());
     let lower = reason.as_deref().unwrap_or("").to_ascii_lowercase();
-    let status = if quotas.iter().any(|q| q.remaining_pct <= 0.0) || lower.contains("usage limit") || lower.contains("429") {
+    let status = if lower.starts_with("缓存") { AccountStatus::Error } else if quotas.iter().any(|q| q.remaining_pct <= 0.0) || lower.contains("usage limit") || lower.contains("429") {
         AccountStatus::RateLimited
     } else if ["401", "expired", "invalid_grant"].iter().any(|s| lower.contains(*s)) {
         AccountStatus::Expired

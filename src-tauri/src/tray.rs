@@ -549,10 +549,11 @@ fn active_session_title(active_account_id: Option<&str>) -> Option<String> {
     let active_account_id = active_account_id?;
     let cache = TRAY_USAGE.lock().ok()?;
     let usage = cache.get(active_account_id)?;
+    let cached = usage.error.as_deref().is_some_and(|e| e.starts_with("缓存"));
     session_remaining_title(
         usage.primary_used_percent.or(usage.secondary_used_percent),
-        usage.error.is_some(),
-    )
+        usage.error.is_some() && !cached,
+    ).map(|title| if cached { format!("≈{title}") } else { title })
 }
 
 fn active_tray_title(active_account_id: Option<&str>, mode: TrayDisplayMode) -> Option<String> {
@@ -578,13 +579,14 @@ fn active_usage_title(active_account_id: Option<&str>) -> String {
         .and_then(|cache| cache.get(active_account_id).cloned());
 
     match usage {
-        Some(usage) if usage.error.is_none() => {
-            usage_title(
+        Some(usage) if usage.error.as_deref().is_none_or(|e| e.starts_with("缓存")) => {
+            let title = usage_title(
                 usage.primary_used_percent,
                 usage.primary_window_minutes,
                 usage.secondary_used_percent,
                 usage.secondary_window_minutes,
-            )
+            );
+            if usage.error.is_some() { format!("≈{title}") } else { title }
         }
         _ => "H:-- W:--".to_string(),
     }
@@ -652,7 +654,7 @@ fn usage_suffix(account_id: &str) -> String {
     let Some(usage) = cache.get(account_id) else {
         return String::new();
     };
-    if usage.error.is_some() {
+    if usage.error.as_deref().is_some_and(|e| !e.starts_with("缓存")) {
         return String::new();
     }
 
@@ -673,7 +675,8 @@ fn usage_suffix(account_id: &str) -> String {
     if parts.is_empty() {
         String::new()
     } else {
-        format!("  —  {}", parts.join(" "))
+        let prefix = if usage.error.is_some() { "缓存 " } else { "" };
+        format!("  —  {prefix}{}", parts.join(" "))
     }
 }
 

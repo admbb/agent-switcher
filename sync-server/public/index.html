@@ -219,6 +219,7 @@
 
       <!-- Tab 1: Overview -->
       <section id="tab-overview">
+        <div class="card" style="margin-bottom:14px"><div class="card-title">Codex 自动协调</div><div class="muted" id="quotaCoord" style="margin-top:6px">正在读取协调状态…</div></div>
         <div class="card" style="margin-bottom:14px;">
           <div class="row" style="justify-content:space-between;">
             <div class="row">
@@ -374,7 +375,10 @@
       return data;
     }
 
+    let refreshing = false;
     async function refreshAll(silent = false) {
+      if (refreshing) return;
+      refreshing = true;
       try {
         const [health, summary, telemetry, devicesData, coordStatus] = await Promise.all([
           fetch("/health").then((r) => r.json()),
@@ -387,6 +391,16 @@
         state.telemetry = telemetry;
         state.devicesData = devicesData;
         state.coordStatus = coordStatus;
+        const windows = Object.entries(coordStatus.lastRefreshByScope || {})
+          .filter(([key]) => key.startsWith("codex:usage-")).map(([, row]) => row)
+          .sort((a, b) => b.at - a.at);
+        const interval = coordStatus.codexIntervalSecs;
+        const active = (coordStatus.activeLeases || []).filter(l => l.provider === "codex" && l.scope.startsWith("usage-") && l.expiresAt > coordStatus.now);
+        const cooling = windows.filter(w => w.failed && w.at + interval > coordStatus.now).length;
+        document.getElementById("quotaCoord").textContent = interval
+          ? "同一账号每 " + interval + " 秒最多授权一台设备刷新 · " + windows.length + " 个已协调账号 · " + active.length + " 个刷新中 · " + cooling + " 个失败等待重试。" +
+            (windows.length ? " 最近执行设备 " + windows[0].by + " · " + new Date(windows[0].at * 1000).toLocaleString() : " 请在客户端开启局域网同步、协调刷新和状态上报。")
+          : "当前服务尚未支持按账号协调。";
 
         document.getElementById("srvVersion").textContent = "v" + (health.version || "--");
         document.getElementById("vaultRev").textContent = "云端 #" + (health.revision || 0);
@@ -408,6 +422,8 @@
           return;
         }
         if (!silent) showToast("刷新失败：" + err.message);
+      } finally {
+        refreshing = false;
       }
     }
 
@@ -494,6 +510,7 @@
                       </div>
                       <button class="btn sm primary" data-switch-prov="${key}" data-switch-id="${esc(acc.id)}">切到此号</button>
                     </div>
+                    ${key === "codex" && acc.quotas?.length ? `<div class="muted">额度采集于 ${esc(relTime(acc.updatedAt))}${acc.status === "error" ? " · 使用缓存" : ""}</div>` : ""}
                     ${bars}
                     ${extraWb}
                   </div>`;
@@ -684,8 +701,11 @@
       showLogin();
     }
     setInterval(() => {
-      if (state.token) void refreshAll(true);
-    }, 5000);
+      if (state.token && !document.hidden) void refreshAll(true);
+    }, 10000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && state.token) void refreshAll(true);
+    });
   </script>
 </body>
 </html>

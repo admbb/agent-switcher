@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.2.0";
+const SERVICE_VERSION = "2.3.0";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -249,6 +249,12 @@ function mergeProviderTelemetry(existing, incoming) {
   }
   for (const acc of incoming.accounts || []) {
     const prev = byId.get(acc.id);
+    if (prev && incoming.provider === "codex" && prev.quotas.length &&
+        (!acc.quotas.length || acc.updatedAt < prev.updatedAt)) {
+      byId.set(acc.id, { ...acc, quotas: prev.quotas, bottleneckPct: prev.bottleneckPct,
+        updatedAt: prev.updatedAt, status: acc.quotas.length ? prev.status : "error" });
+      continue;
+    }
     // Keep fresher quota readings when merging from multiple devices
     if (!prev || (acc.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
       byId.set(acc.id, acc);
@@ -262,6 +268,7 @@ function mergeProviderTelemetry(existing, incoming) {
     {
       ...incoming,
       accounts: mergedAccounts,
+      ...(incoming.provider === "codex" ? { bottleneckPct: undefined } : {}),
       updatedAt: Math.max(existing.updatedAt || 0, incoming.updatedAt || 0),
     },
     incoming.updatedBy
@@ -555,6 +562,7 @@ export function createSyncServer(options = {}) {
     if (!doc || typeof doc !== "object") return emptyTelemetry();
     return {
       version: doc.version || 1,
+      quotaSamples: doc.quotaSamples ?? {},
       updatedAt: doc.updatedAt ?? null,
       providers: doc.providers && typeof doc.providers === "object" ? doc.providers : {},
       devices: doc.devices && typeof doc.devices === "object" ? doc.devices : {},
@@ -755,7 +763,8 @@ export function createSyncServer(options = {}) {
             ok: true,
             now: nowSec(),
             defaultMinRefreshInterval,
-            activeLeases: Array.from(activeLeases.values()),
+            codexIntervalSecs: Math.max(60, defaultMinRefreshInterval),
+            activeLeases: Array.from(activeLeases.values(), ({ leaseId, ...info }) => info),
             lastRefreshByScope: telemetry.lastRefreshByScope,
             devices: telemetry.devices,
           });
@@ -888,11 +897,12 @@ export function createSyncServer(options = {}) {
         const deviceId = String(parsed.deviceId || parsed.deviceName || "unknown").trim().slice(0, 128);
         const deviceName = String(parsed.deviceName || deviceId).trim().slice(0, 128);
         const ttlSecs = Math.min(300, Math.max(10, parsePositiveInt(parsed.ttlSecs, 60)));
-        const minIntervalSecs = Math.min(
+        const isQuota = provider === "codex" && /^usage-[a-f0-9]{64}$/.test(scope);
+        const minIntervalSecs = isQuota ? Math.max(60, defaultMinRefreshInterval) : Math.min(
           3600,
           Math.max(5, parsePositiveInt(parsed.minIntervalSecs, defaultMinRefreshInterval))
         );
-        const force = Boolean(parsed.force);
+        const force = !isQuota && Boolean(parsed.force);
         const scopeKey = `${provider}:${scope}`;
 
         const decision = await runSerialized(async () => {
@@ -900,36 +910,40 @@ export function createSyncServer(options = {}) {
           const telemetry = await loadTelemetry();
           const now = nowSec();
 
+          const heartbeatDue = now - (telemetry.devices[deviceId]?.lastSeenAt || 0) >= 15;
           telemetry.devices[deviceId] = {
             ...(telemetry.devices[deviceId] || {}),
             deviceName,
             lastSeenAt: now,
           };
 
+          const cachedProvider = isQuota
+            ? { quotaSample: telemetry.quotaSamples?.[scopeKey] ?? null }
+            : telemetry.providers[provider] || null;
           const lastRefresh = telemetry.lastRefreshByScope[scopeKey];
           if (!force && lastRefresh && now - (lastRefresh.at || 0) < minIntervalSecs) {
-            await atomicWriteJson(telemetryFile, telemetry);
+            if (heartbeatDue) await atomicWriteJson(telemetryFile, telemetry);
             return {
               granted: false,
-              reason: "fresh_cache",
+              reason: lastRefresh.failed ? "retry_backoff" : "fresh_cache",
               nextAllowedAt: (lastRefresh.at || now) + minIntervalSecs,
               retryAfterSecs: Math.max(1, (lastRefresh.at || now) + minIntervalSecs - now),
               lastRefreshedAt: lastRefresh.at,
               lastRefreshedBy: lastRefresh.by || "unknown",
-              cachedProvider: telemetry.providers[provider] || null,
+              cachedProvider,
             };
           }
 
           const existingLease = activeLeases.get(scopeKey);
-          if (!force && existingLease && existingLease.deviceId !== deviceId && existingLease.expiresAt > now) {
-            await atomicWriteJson(telemetryFile, telemetry);
+          if (!force && existingLease && (isQuota || existingLease.deviceId !== deviceId) && existingLease.expiresAt > now) {
+            if (heartbeatDue) await atomicWriteJson(telemetryFile, telemetry);
             return {
               granted: false,
               reason: "in_flight",
               holder: existingLease.deviceName || existingLease.deviceId,
               retryAfterSecs: Math.max(1, existingLease.expiresAt - now),
               expiresAt: existingLease.expiresAt,
-              cachedProvider: telemetry.providers[provider] || null,
+              cachedProvider,
             };
           }
 
@@ -943,13 +957,13 @@ export function createSyncServer(options = {}) {
             acquiredAt: now,
             expiresAt: now + ttlSecs,
           };
+          if (heartbeatDue) await atomicWriteJson(telemetryFile, telemetry);
           activeLeases.set(scopeKey, lease);
-          await atomicWriteJson(telemetryFile, telemetry);
           return {
             granted: true,
             leaseId,
             expiresAt: lease.expiresAt,
-            cachedProvider: telemetry.providers[provider] || null,
+            cachedProvider,
           };
         });
 
@@ -980,7 +994,11 @@ export function createSyncServer(options = {}) {
         const scopeKey = `${provider}:${scope}`;
 
         const result = await runSerialized(async () => {
+          const isQuota = provider === "codex" && /^usage-[a-f0-9]{64}$/.test(scope);
           const lease = activeLeases.get(scopeKey);
+          if (isQuota && (!lease || lease.expiresAt <= nowSec() || lease.leaseId !== leaseId || lease.deviceId !== deviceId)) {
+            return { error: "invalid_lease" };
+          }
           if (lease && (!leaseId || lease.leaseId === leaseId || lease.deviceId === deviceId)) {
             activeLeases.delete(scopeKey);
           }
@@ -993,16 +1011,38 @@ export function createSyncServer(options = {}) {
             lastSeenAt: now,
           };
 
-          if (success) {
+          const sample = isQuota && success ? sanitizeTelemetryAccount(parsed.snapshot?.accounts?.[0]) : null;
+          const usable = sample && sample.quotas.some(q =>
+            ["codex_5h", "codex_weekly"].includes(q.id) && q.remainingPct !== null);
+          if (isQuota && usable) {
+            telemetry.quotaSamples ??= {};
+            telemetry.quotaSamples[scopeKey] = { id: sample.id, quotas: sample.quotas, updatedAt: now };
+          }
+          if (isQuota && !usable) {
+            const previous = telemetry.quotaSamples?.[scopeKey];
+            const row = telemetry.providers.codex?.accounts?.find(a => a.id === previous?.id);
+            if (row) {
+              row.status = "error";
+              telemetry.providers.codex = normalizeProviderSnapshot("codex", telemetry.providers.codex, deviceName);
+            }
+          }
+          if (success || isQuota) {
             telemetry.lastRefreshByScope[scopeKey] = {
               at: now,
               by: deviceName,
+              ...(isQuota ? {failed: !usable} : {}),
               deviceId,
             };
           }
 
-          if (parsed.snapshot && typeof parsed.snapshot === "object") {
-            const incoming = normalizeProviderSnapshot(provider, parsed.snapshot, deviceName);
+          if (isQuota ? usable : parsed.snapshot && typeof parsed.snapshot === "object") {
+            if (isQuota) {
+              const previous = telemetry.providers.codex?.accounts?.find(a => a.id === sample.id);
+              sample.updatedAt = now;
+              sample.isActive = previous?.isActive ?? false;
+              sample.subscriptionExpiresAt = previous?.subscriptionExpiresAt ?? null;
+            }
+            const incoming = normalizeProviderSnapshot(provider, isQuota ? { accounts: [sample] } : parsed.snapshot, deviceName);
             telemetry.providers[provider] = mergeProviderTelemetry(
               telemetry.providers[provider],
               incoming
@@ -1017,6 +1057,7 @@ export function createSyncServer(options = {}) {
           };
         });
 
+        if (result.error) return sendJson(res, 409, result);
         sendJson(res, 200, { ok: true, provider, scope, ...result });
         return;
       }

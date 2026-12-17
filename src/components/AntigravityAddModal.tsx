@@ -7,7 +7,7 @@ interface AntigravityAddModalProps {
   isOpen: boolean;
   initialTab?: AntigravityAddTab;
   onClose: () => void;
-  onStartOAuth: () => Promise<UnifiedAccount>;
+  onStartOAuth: (gcp?: boolean) => Promise<UnifiedAccount>;
   onImportRefreshToken: (
     refreshToken: string,
     label?: string | null
@@ -33,6 +33,7 @@ export function AntigravityAddModal({
   onImportRefreshToken,
 }: AntigravityAddModalProps) {
   const [activeTab, setActiveTab] = useState<AntigravityAddTab>(initialTab);
+  const [channel, setChannel] = useState("auto");
   const [refreshToken, setRefreshToken] = useState("");
   const [label, setLabel] = useState("");
   const [loading, setLoading] = useState(false);
@@ -46,6 +47,7 @@ export function AntigravityAddModal({
   }, [initialTab, isOpen]);
 
   const resetForm = () => {
+    setChannel("auto");
     setRefreshToken("");
     setLabel("");
     setError(null);
@@ -62,7 +64,7 @@ export function AntigravityAddModal({
     try {
       setLoading(true);
       setError(null);
-      await onStartOAuth();
+      await onStartOAuth(channel === "auto" ? undefined : channel === "gcp");
       resetForm();
       onClose();
     } catch (err) {
@@ -157,11 +159,17 @@ export function AntigravityAddModal({
               ) : (
                 <div className="space-y-2">
                   <p className="text-gray-700 dark:text-gray-300">
-                    启动本地 OAuth 回环授权，登录你的 Google / Antigravity 账号。
+                    通过 Google 登录 Antigravity，已有账号可直接切换。
                   </p>
                   <p className="text-xs text-gray-400 dark:text-gray-500">
-                    浏览器将自动打开并在登录完成后回调返回应用。
+                    Windows 可使用本机运行的 Antigravity Tools 完成授权，无需填写密钥。自定义凭据可在设置中管理。
                   </p>
+                  <select aria-label="授权通道" className="w-full rounded-lg border p-2 dark:bg-gray-900"
+                    value={channel} onChange={e => setChannel(e.target.value)}>
+                    <option value="auto">自动（跟随本机授权设置）</option>
+                    <option value="standard">标准 Google 登录</option>
+                    <option value="gcp">企业 Google Cloud / Vertex AI</option>
+                  </select>
                 </div>
               )}
             </div>

@@ -123,7 +123,7 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
     let scope = if refresh_standby { "all" } else { "active" };
     let mut lease_id: Option<String> = None;
     let mut should_poll_upstream = true;
-    if passive.is_none() {
+    if passive.is_none() && kind != ProviderKind::Codex {
         match crate::sync::claim_refresh_or_use_cache(
             kind.as_str(),
             scope,
@@ -132,7 +132,7 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
         )
         .await
         {
-            crate::sync::RefreshLeaseDecision::Proceed { lease_id: lid } => {
+            crate::sync::RefreshLeaseDecision::Proceed { lease_id: lid, .. } => {
                 lease_id = lid;
             }
             crate::sync::RefreshLeaseDecision::SkipWithCache { .. } => {
@@ -148,7 +148,7 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
         }
     }
     let accounts = provider.list_accounts().await?;
-    if should_poll_upstream {
+    if should_poll_upstream && kind != ProviderKind::Codex {
         let telemetry = crate::sync::build_unified_provider_telemetry(&accounts, kind.as_str());
         crate::sync::complete_refresh_and_report(
             kind.as_str(),
@@ -188,6 +188,16 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
 pub fn spawn_scheduler<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: Arc<UnifiedAppState>) {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<&'static str>(16);
     watch_logs(tx);
+    #[cfg(windows)]
+    {
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                let _ = state.antigravity.renew_due_accounts().await;
+            }
+        });
+    }
     for kind in [ProviderKind::Codex, ProviderKind::Antigravity] {
         let (app, state) = (app.clone(), state.clone());
         tauri::async_runtime::spawn(async move {

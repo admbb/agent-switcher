@@ -5,13 +5,15 @@ import type { UnifiedAccount } from "../types";
 const labels = {
   saved: "已保存到 Windows 凭据管理器",
   external: "正在使用环境变量或旧配置文件",
-  missing: "凭据缺失",
+  automatic: "自动授权 · 已连接本机 Antigravity Tools",
+  missing: "请启动本机 Antigravity Tools，或使用自定义客户端。",
 };
 type Status = keyof typeof labels;
 const field = "w-full rounded-lg border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-900 px-2 py-2 text-sm";
 const button = "rounded-lg bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-700 disabled:opacity-50";
 
 export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccount[] }) {
+  const [profiles, setProfiles] = useState<Record<string, string>>({});
   const [gcp, setGcp] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [clientId, setClientId] = useState("");
@@ -24,6 +26,9 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
 
   useEffect(() => {
     let current = true;
+    invokeBackend<Record<string, string>>("antigravity_auth_profiles")
+      .then(value => { if (current) setProfiles(value); })
+      .catch(() => {});
     invokeBackend<Status>("antigravity_oauth_settings", { gcp, action: "status" })
       .then(value => { if (current) setStatus(value); })
       .catch(e => { if (current) setError(String(e)); });
@@ -66,6 +71,9 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
       onToggle={e => { if (!e.currentTarget.open) reset(); }}>
       <summary className="cursor-pointer text-sm font-semibold">Antigravity OAuth</summary>
       <fieldset disabled={busy} className="mt-3 min-w-0 space-y-3">
+        <p>{status ? labels[status] : error ? "状态不可用" : "读取中…"}</p>
+        <p>切号优先使用有效授权，令牌即将到期时自动刷新。自定义设置仅用于需要指定客户端的账号。</p>
+        <details className="space-y-2"><summary className="cursor-pointer font-medium">自定义 OAuth 客户端（可选）</summary>
         <label className="block">客户端类型
           <select className={field} value={gcp ? "gcp" : "standard"}
             onChange={e => { reset(); setStatus(undefined); setGcp(e.target.value === "gcp"); }}>
@@ -73,7 +81,6 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
             <option value="gcp">企业 / GCP</option>
           </select>
         </label>
-        <p>{status ? labels[status] : error ? "状态不可用" : "读取中…"}</p>
         <p className="leading-5 text-gray-500 dark:text-gray-400">
           请使用原账号授权所用的 OAuth 客户端凭据。保存后优先在本机使用，不随局域网同步。保存时不会向 Google 验证。
         </p>
@@ -93,15 +100,16 @@ export function AntigravityOAuthSettings({ accounts }: { accounts: UnifiedAccoun
             {confirmClear ? "确认移除本机凭据" : "移除"}</button>}
           {confirmClear && <button type="button" onClick={() => setConfirmClear(false)}>取消</button>}
         </div>
-        {confirmClear && <p>移除后将回退到已有环境变量或旧配置文件。</p>}
+        {confirmClear && <p>移除后将使用环境变量、旧配置或本机自动授权。</p>}
+        </details>
         {accounts.length > 0 && <div className="space-y-2 border-t border-gray-200 pt-3 dark:border-gray-700">
           <label className="block">重新绑定已有账号
             <select className={field} value={accountId} onChange={e => { reset(); setAccountId(e.target.value); }}>
               <option value="">选择需要重新授权的账号</option>
-              {accounts.map(a => <option key={a.id} value={a.id}>{a.email || a.name}</option>)}
+              {accounts.map(a => <option key={a.id} value={a.id}>{a.email || a.name} {profiles[a.id] ? " · " + profiles[a.id] : ""}</option>)}
             </select>
           </label>
-          <p>自动使用该账号原有的客户端类型。请先保存对应凭据。</p>
+          <p>自动识别该账号的授权通道。仅在授权失效时需要重新登录。</p>
           <button type="button" className={button} disabled={!accounts.some(a => a.id === accountId) || !!clientId || !!secret || confirmClear}
             onClick={() => run("rebind")}>通过 Google 重新授权</button>
         </div>}

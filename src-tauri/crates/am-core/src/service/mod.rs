@@ -55,17 +55,55 @@ impl CoreDaemonService {
         storage: &StorageManager,
         oauth: &OAuthClient,
     ) -> Result<bool> {
+        Self::refresh_if_needed(account, storage, oauth, false).await
+    }
+
+    pub(crate) async fn refresh_if_needed(
+        account: &mut Account,
+        storage: &StorageManager,
+        oauth: &OAuthClient,
+        rejected: bool,
+    ) -> Result<bool> {
         let now = chrono::Utc::now().timestamp();
+        // Another client may have renewed the same shared account while we were waiting.
+        if let Some(latest) = storage.get_account(&account.id)? {
+            anyhow::ensure!(latest.email.eq_ignore_ascii_case(&account.email), "账号已变更，请刷新列表");
+            if latest.token.usable_at(now) && latest.token.access_token != account.token.access_token
+                && (rejected || latest.token.expiry_timestamp >= account.token.expiry_timestamp) {
+                *account = latest;
+                if account.token.usable_at(now + 300) { return Ok(false); }
+            }
+        }
         let expiry = account.token.expiry_timestamp.unwrap_or(0);
 
         // 如果距离过期还有 5 分钟以上且 access_token 不为空，无需刷新
-        if !account.token.access_token.trim().is_empty() && (expiry - now) > 300 {
+        if !rejected && account.token.usable_at(now + 300) {
             return Ok(false);
+        }
+
+        let key = Some(account.token.client_key());
+        #[cfg(windows)]
+        if !OAuthClient::has_custom_client(key)? {
+            let renewed = async {
+                let api = crate::auth::manager_api::ManagerApi::connect()?;
+                api.refresh(storage, account).await
+            }.await;
+            return match renewed {
+                Ok(updated) => {
+                    anyhow::ensure!(!rejected || updated.token.access_token != account.token.access_token,
+                        "额度接口拒绝了当前令牌，暂未取得新令牌，请稍后重试");
+                    *account = updated;
+                    Ok(true)
+                }
+                Err(e) if !rejected && account.token.usable_at(chrono::Utc::now().timestamp()) && !e.to_string().contains("invalid_grant") => Ok(false),
+                Err(e) => Err(e),
+            };
         }
 
         // 需要刷新 AT
         if account.token.refresh_token.trim().is_empty() {
-            anyhow::bail!("授权失效：缺少刷新令牌，请在设置 → Antigravity OAuth 重新绑定账号");
+            if !rejected && account.token.usable_at(now) { return Ok(false); }
+            anyhow::bail!("授权失效：缺少刷新令牌，请重新登录此账号");
         }
 
         info!(
@@ -75,7 +113,7 @@ impl CoreDaemonService {
         match oauth
             .refresh_access_token_with_client(
                 &account.token.refresh_token,
-                account.token.oauth_client_key.as_deref(),
+                key,
             )
             .await
         {
@@ -103,6 +141,7 @@ impl CoreDaemonService {
                     "Failed to refresh access token for {}: {}",
                     account.email, e
                 );
+                if !rejected && account.token.usable_at(chrono::Utc::now().timestamp()) && !e.to_string().contains("invalid_grant") { return Ok(false); }
                 Err(refresh_error(e, expiry <= now, account.token.access_token.trim().is_empty()))
             }
         }

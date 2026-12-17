@@ -494,6 +494,11 @@ impl AntigravityManager {
         Ok(self.pick_ranked_accounts(filter)?.into_iter().next())
     }
 
+    pub async fn renew_due_account(&self, id: &str) -> Result<bool> {
+        let mut account = self.storage.get_account(id)?.ok_or_else(|| anyhow!("找不到账号"))?;
+        CoreDaemonService::ensure_valid_token(&mut account, &self.storage, &self.oauth).await
+    }
+
     /// 刷新单个账号配额 (支持失败模式智能诊断与自愈标记)
     /// 智能优化：仅当 access_token 缺失、已过期或剩余有效期低于 5 分钟 (300s) 时才触发 OAuth 刷新，
     /// 既极大提升刷新速率（秒级响应），又大幅降低被 Google OAuth 端点触发限流风控的风险。
@@ -503,47 +508,13 @@ impl AntigravityManager {
             .get_account(account_id)?
             .ok_or_else(|| anyhow!("Account not found: {}", account_id))?;
 
-        let now = chrono::Utc::now().timestamp();
-        let need_refresh_token = match account.token.expiry_timestamp {
-            Some(exp) => account.token.access_token.trim().is_empty() || (exp - now) < 300,
-            None => true,
-        };
-
-        if need_refresh_token {
-            let refreshed_token = match self
-                .oauth
-                .refresh_access_token_with_client(&account.token.refresh_token, account.token.oauth_client_key.as_deref())
-                .await
-            {
-                Ok(tok) => tok,
-                Err(e) => {
-                    // 如果 refresh_token 换取直接报错 invalid_grant，自动打标凭据失效
-                    let err_str = e.to_string();
-                    if err_str.contains("invalid_grant") || err_str.contains("revoked") {
-                        account.disabled = true;
-                        account.disabled_reason =
-                            Some("Refresh token revoked or expired".to_string());
-                        let _ = self.storage.save_account(&account);
-                    }
-                    return Err(e);
-                }
-            };
-            // 仅合并更新新令牌字段，保留已有的 project_id、id_token 与 is_gcp_tos
-            account.token.oauth_client_key = refreshed_token.oauth_client_key;
-            account.token.is_gcp_tos = refreshed_token.is_gcp_tos;
-            account.token.access_token = refreshed_token.access_token;
-            account.token.expires_in = refreshed_token.expires_in;
-            account.token.expiry_timestamp = refreshed_token.expiry_timestamp;
-            if refreshed_token.token_type.is_some() {
-                account.token.token_type = refreshed_token.token_type;
-            }
-            if refreshed_token.id_token.is_some() {
-                account.token.id_token = refreshed_token.id_token;
-            }
-            if !refreshed_token.refresh_token.trim().is_empty() {
-                account.token.refresh_token = refreshed_token.refresh_token;
-            }
+        let renewed = CoreDaemonService::ensure_valid_token(&mut account, &self.storage, &self.oauth).await?;
+        #[cfg(windows)]
+        if renewed && !auth::OAuthClient::has_custom_client(Some(account.token.client_key()))? {
+            if let Some(summary) = account.quota.clone() { return Ok(summary); }
         }
+        #[cfg(not(windows))]
+        let _ = renewed;
 
         // 2. 通过 loadCodeAssist 拉取 Project ID 与权威订阅等级 (PRO / ULTRA / ENTERPRISE / FREE)
         let (fetched_pid, fetched_tier, fetched_raw_tier) = self
@@ -557,7 +528,7 @@ impl AntigravityManager {
         }
 
         // 3. 查询最新配额并自愈
-        let fetch_res = self
+        let mut fetch_res = self
             .quota
             .fetch_quota_safe(
                 &account.token.access_token,
@@ -565,7 +536,14 @@ impl AntigravityManager {
             )
             .await;
 
+        // A rejected access token alone does not establish that consent was revoked.
+        if matches!(&fetch_res, QuotaFetchResult::NeedDisable { reason } if reason.contains("401")) {
+            CoreDaemonService::refresh_if_needed(&mut account, &self.storage, &self.oauth, true).await?;
+            fetch_res = self.quota.fetch_quota_safe(&account.token.access_token, account.token.project_id.as_deref()).await;
+        }
         match fetch_res {
+            QuotaFetchResult::NeedDisable { reason } if reason.contains("401") =>
+                Err(anyhow!("额度接口仍返回 401，已保留账号，请稍后重试")),
             QuotaFetchResult::Success(mut quota) => {
                 // 回填订阅等级：优先使用本次 loadCodeAssist 返回值，其次保留已有值，避免刷配额时抹除 PRO/ULTRA 标签
                 if quota.subscription_tier.is_none() {
@@ -1360,10 +1338,21 @@ impl AntigravityManager {
     pub async fn authorize_loopback<F>(&self, expected_id: Option<&str>, open_url: F) -> Result<Account>
     where F: FnOnce(&str),
     {
+        self.authorize_selected(expected_id, None, open_url).await
+    }
+
+    pub async fn authorize_selected<F>(&self, expected_id: Option<&str>, gcp: Option<bool>, open_url: F) -> Result<Account>
+    where F: FnOnce(&str),
+    {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let account = expected_id.map(|id| self.storage.get_account(id)).transpose()?.flatten();
         anyhow::ensure!(expected_id.is_none() || account.is_some(), "找不到待绑定账号");
-        let key = account.as_ref().and_then(|a| a.token.oauth_client_key.as_deref());
+        let gcp = account.as_ref().map(|a| a.token.is_gcp_client()).or(gcp);
+        let key = gcp.map(|v| if v { auth::BUILTIN_GCP_CLIENT_KEY } else { auth::BUILTIN_STANDARD_CLIENT_KEY });
+        #[cfg(windows)]
+        if !auth::OAuthClient::has_custom_client(key)? {
+            return auth::manager_api::ManagerApi::connect()?.login(&self.storage, account.as_ref(), gcp, open_url).await;
+        }
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use sha2::{Digest, Sha256};
         let credentials = auth::OAuthClient::credentials(key)?;

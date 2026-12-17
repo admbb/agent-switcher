@@ -1550,6 +1550,7 @@ pub async fn sync_now<R: Runtime>(
 #[derive(Debug, Clone)]
 pub enum RefreshLeaseDecision {
     Proceed {
+        cached_provider: Option<Value>,
         lease_id: Option<String>,
     },
     SkipWithCache {
@@ -1570,13 +1571,13 @@ pub async fn claim_refresh_or_use_cache(
         || cfg.server_url.trim().is_empty()
         || cfg.auth_token.trim().is_empty()
     {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     }
     let Ok(base) = normalize_server_url(&cfg.server_url) else {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     };
     let Ok(client) = build_http_client() else {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     };
 
     let body = json!({
@@ -1584,26 +1585,27 @@ pub async fn claim_refresh_or_use_cache(
         "scope": scope,
         "deviceId": cfg.device_name,
         "deviceName": cfg.device_name,
-        "ttlSecs": 60,
+        "ttlSecs": if provider == "codex" { 120 } else { 60 },
         "minIntervalSecs": min_interval_secs.max(15),
         "force": force,
     });
 
     let Ok(resp) = client
         .post(format!("{base}/api/v1/coord/claim-refresh"))
+        .timeout(Duration::from_secs(4))
         .bearer_auth(cfg.auth_token.trim())
         .json(&body)
         .send()
         .await
     else {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     };
 
     if !resp.status().is_success() {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     }
     let Ok(val) = resp.json::<Value>().await else {
-        return RefreshLeaseDecision::Proceed { lease_id: None };
+        return RefreshLeaseDecision::Proceed { lease_id: None, cached_provider: None };
     };
     if val.get("granted").and_then(Value::as_bool) == Some(false) {
         return RefreshLeaseDecision::SkipWithCache {
@@ -1617,6 +1619,7 @@ pub async fn claim_refresh_or_use_cache(
     }
 
     RefreshLeaseDecision::Proceed {
+        cached_provider: val.get("cachedProvider").cloned(),
         lease_id: val
             .get("leaseId")
             .and_then(Value::as_str)
@@ -1662,6 +1665,7 @@ pub async fn complete_refresh_and_report(
     }
     let _ = client
         .post(format!("{base}/api/v1/coord/complete-refresh"))
+        .timeout(Duration::from_secs(4))
         .bearer_auth(cfg.auth_token.trim())
         .json(&body)
         .send()
@@ -1722,7 +1726,7 @@ pub fn build_unified_provider_telemetry(
                     .get(&format!("{provider_prefix}:{}", acc.id))
                     .cloned()
                     .or_else(|| acc.subscription_expires_at.clone()),
-                "updatedAt": now,
+                "updatedAt": if provider_prefix == "codex" { crate::api::quota_cache::sample_time(&acc.id).unwrap_or(0) } else { now },
             })
         })
         .collect();
