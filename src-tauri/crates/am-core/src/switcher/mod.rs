@@ -265,7 +265,7 @@ impl SwitchEngine {
         #[cfg(target_os = "macos")]
         Self::sync_unified_app_keyring(account)?;
 
-        // 1. 同步写入 CLI 专属文件凭据（antigravity-cli/antigravity-oauth-token、oauth_creds.json、google_accounts.json、active_account.json）
+        // 1. 同步写入 CLI 专属文件凭据（antigravity-cli/antigravity-oauth-token）
         Self::write_to_file_credentials(account, true)?;
 
         // 2. 写入系统 Keyring
@@ -848,15 +848,19 @@ mod tests {
             .exists());
         assert!(!tmp_dir.join("antigravity/active_account.json").exists());
 
-        // 2. 切 CLI (sync_agy_cli = true) 完整写入 CLI 专属文件凭据
+        // 2. 切 CLI 仅修改 agy 专属文件，保留桌面端和 Gemini CLI 的现有凭据
+        fs::write(tmp_dir.join("oauth_creds.json"), "existing-oauth").unwrap();
+        fs::write(tmp_dir.join("google_accounts.json"), "existing-accounts").unwrap();
+        let desktop_before = fs::read(tmp_dir.join("jetski-standalone-oauth-token")).unwrap();
         SwitchEngine::write_to_file_credentials_in_dir(&tmp_dir, &acc, true)
             .expect("write cli credentials");
         assert!(tmp_dir
             .join("antigravity-cli/antigravity-oauth-token")
             .exists());
-        assert!(tmp_dir.join("oauth_creds.json").exists());
-        assert!(tmp_dir.join("google_accounts.json").exists());
-        assert!(tmp_dir.join("antigravity/active_account.json").exists());
+        assert_eq!(fs::read_to_string(tmp_dir.join("oauth_creds.json")).unwrap(), "existing-oauth");
+        assert_eq!(fs::read_to_string(tmp_dir.join("google_accounts.json")).unwrap(), "existing-accounts");
+        assert_eq!(fs::read(tmp_dir.join("jetski-standalone-oauth-token")).unwrap(), desktop_before);
+        assert!(!tmp_dir.join("antigravity/active_account.json").exists());
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

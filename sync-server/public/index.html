@@ -503,6 +503,20 @@
             ? '<div class="muted" style="padding:18px 0;text-align:center;">暂无上报账号</div>'
             : accounts
                 .map((acc) => {
+                  const samples = state.telemetry?.quotaSamples || {};
+                  const scopes = Object.entries(samples).filter(([k, v]) =>
+                    k.startsWith("codex:usage-") && v?.id === acc.id);
+                  const matched = key === "codex" ? scopes.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))[0] : null;
+                  const scopeKey = matched?.[0] || (key === "codex" ? null : `${key}:${acc.id}`);
+                  const lastAttempt = scopeKey && state.coordStatus?.lastRefreshByScope?.[scopeKey];
+                  const sampleAt = matched?.[1]?.updatedAt ||
+                    (key === "workbuddy" && (typeof acc.availableCredits === "number" || acc.unlimited) ? acc.updatedAt : null) ||
+                    (lastAttempt && !lastAttempt.failed ? lastAttempt.at : null);
+                  const lease = scopeKey && (state.coordStatus?.activeLeases || []).find(l => `${l.provider}:${l.scope}` === scopeKey);
+                  const interval = key === "codex" ? state.coordStatus?.codexIntervalSecs : Math.max(60, state.coordStatus?.defaultMinRefreshInterval || 0);
+                  const cooldownAt = lastAttempt?.at && interval ? lastAttempt.at + interval : null;
+                  const nextAt = Math.max(cooldownAt || 0, lease?.expiresAt || 0) || null;
+                  const cacheState = acc.status === "error" || lastAttempt?.failed ? "使用缓存" : "状态未确认";
                   const activeDevices = ((state.devicesData && state.devicesData.devices) || []).filter(d =>
                     (d.activeAccounts?.[key]?.accounts || []).some(a => a.id === acc.id)
                   );
@@ -539,7 +553,7 @@
                       </div>
                       <button class="btn sm primary" data-switch-prov="${key}" data-switch-id="${esc(acc.id)}">切到此号</button>
                     </div>
-                    ${key === "codex" && acc.quotas?.length ? `<div class="muted">额度采集于 ${esc(relTime(acc.updatedAt))}${acc.status === "error" ? " · 使用缓存" : ""}</div>` : ""}
+                    <div class="muted" style="margin-top:5px;">上次成功采集：${sampleAt && (acc.quotas?.length || typeof acc.availableCredits === "number" || acc.unlimited) ? esc(new Date(sampleAt * 1000).toLocaleString("zh-CN")) : "暂无"} · ${cacheState} · 下次允许刷新：${nextAt ? (nextAt <= Date.now()/1000 ? "现在" : esc(new Date(nextAt * 1000).toLocaleString("zh-CN"))) : "未知"}${lease ? "（刷新中）" : ""}</div><button class="btn sm" style="margin-top:6px" data-refresh-account="${esc(acc.id)}" data-refresh-account-provider="${esc(key)}">刷新此账号</button>
                     ${bars}
                     ${extraWb}
                   </div>`;
@@ -570,6 +584,14 @@
         btn.onclick = () => {
           const provider = btn.getAttribute("data-refresh-prov");
           void sendRemoteCommand({ targetDeviceId: state.selectedDevice, action: "refresh_all", provider });
+        };
+      });
+      grid.querySelectorAll("[data-refresh-account]").forEach((btn) => {
+        btn.onclick = () => {
+          const target = (state.devicesData?.devices || []).find(d => d.deviceId === state.selectedDevice);
+          if (!target || !target.online) { showToast("请选择一台包含该账号的在线设备"); return; }
+          if (target.remoteControl === false) { showToast("目标设备未开启局域网控制"); return; }
+          void sendRemoteCommand({ targetDeviceId: state.selectedDevice, action: "refresh_account", provider: btn.getAttribute("data-refresh-account-provider"), accountId: btn.getAttribute("data-refresh-account") });
         };
       });
     }

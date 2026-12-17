@@ -4,9 +4,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.6";
+const SERVICE_VERSION = "2.3.7";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
-const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "sync_now"];
+const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "refresh_account", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
 const COMMAND_TTL_SECS = 300;
 const PUBLIC_INDEX_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "public", "index.html");
@@ -547,6 +547,7 @@ export function createSyncServer(options = {}) {
   const vaultFile = path.join(dataDir, "vault.json");
   const telemetryFile = path.join(dataDir, "telemetry.json");
   const commandsFile = path.join(dataDir, "commands.json");
+  const workbuddyTasksFile = path.join(dataDir, "workbuddy-tasks.json");
   const historyDir = path.join(dataDir, "history");
 
   // In-memory active refresh leases: Map<scopeKey, { leaseId, deviceId, deviceName, provider, scope, acquiredAt, expiresAt }>
@@ -853,6 +854,49 @@ export function createSyncServer(options = {}) {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/v1/coord/workbuddy-task") {
+        let input;
+        try { input = JSON.parse(await readRequestBody(req, maxBodyBytes)); }
+        catch { sendJson(res, 400, { error: "invalid_json" }); return; }
+        const key = String(input.accountKey || "");
+        const task = String(input.task || "");
+        const device = String(input.deviceId || "").trim().slice(0, 128);
+        if (!/^[a-f0-9]{64}$/.test(key) || !["checkin", "travel", "growth"].includes(task) || !device) {
+          sendJson(res, 400, { error: "invalid_task_identity" }); return;
+        }
+        const result = await runSerialized(async () => {
+          const saved = await readJsonIfExists(workbuddyTasksFile);
+          const doc = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+          const scope = key + ":" + task;
+          const now = nowSec();
+          const current = doc[scope];
+          if (input.operation === "claim") {
+            if (current?.status === "running" || current?.status === "unknown") {
+              return { granted: false, reason: "in_flight_or_unknown", updatedAt: current.updatedAt };
+            }
+            const day = new Date((now + 8 * 3600) * 1000).toISOString().slice(0, 10);
+            if (task === "checkin" && current?.status === "success" && current.day === day) {
+              return { granted: false, reason: "already_completed", updatedAt: current.updatedAt };
+            }
+            const leaseId = crypto.randomBytes(24).toString("hex");
+            doc[scope] = { status: "running", deviceId: device, leaseId, updatedAt: now, day };
+            await atomicWriteJson(workbuddyTasksFile, doc);
+            return { granted: true, leaseId };
+          }
+          if (input.operation === "complete") {
+            if (!current || current.status !== "running" || current.deviceId !== device ||
+                current.leaseId !== input.leaseId) return { error: "invalid_lease" };
+            if (!["success", "failed", "unknown"].includes(input.status)) return { error: "invalid_status" };
+            doc[scope] = { status: input.status, deviceId: device, updatedAt: now, day: current.day };
+            await atomicWriteJson(workbuddyTasksFile, doc);
+            return { ok: true };
+          }
+          return { error: "invalid_operation" };
+        });
+        sendJson(res, result.error ? 400 : 200, result);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/v1/telemetry/report") {
         const rawBody = await readRequestBody(req, maxBodyBytes);
         let parsed;
@@ -1111,7 +1155,7 @@ export function createSyncServer(options = {}) {
           sendJson(res, 400, { error: "invalid_action", supported: SUPPORTED_ACTIONS });
           return;
         }
-        if (action === "switch_account") {
+        if (action === "switch_account" || action === "refresh_account") {
           if (!provider || !SUPPORTED_PROVIDERS.includes(provider)) {
             sendJson(res, 400, { error: "invalid_provider", supported: SUPPORTED_PROVIDERS });
             return;

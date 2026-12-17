@@ -446,7 +446,7 @@ impl SwitchEngine {
 
     /// 写入本地文件凭据回退：
     /// - `sync_agy_cli = false`（切换 App / IDE）：仅写入 `jetski-standalone-oauth-token`，严禁触碰 CLI 专属凭据与 Gemini CLI 凭据
-    /// - `sync_agy_cli = true`（切换 CLI）：同步写入 `antigravity-cli/antigravity-oauth-token`、`oauth_creds.json`、`google_accounts.json`、`antigravity/active_account.json`
+    /// - `sync_agy_cli = true`（切换 CLI）：仅写入 `antigravity-cli/antigravity-oauth-token`
     pub fn write_to_file_credentials(
         account: &crate::types::Account,
         sync_agy_cli: bool,
@@ -508,54 +508,12 @@ impl SwitchEngine {
                 let _ = fs::create_dir_all(&agy_cli_dir);
             }
             let agy_token_path = agy_cli_dir.join("antigravity-oauth-token");
-            let _ = crate::storage::atomic_write_secure(
+            crate::storage::atomic_write_secure(
                 &agy_token_path,
                 &serde_json::to_string_pretty(&jetski_payload)?,
-            );
+            )?;
 
-            // 2.2 Gemini CLI 凭据 ~/.gemini/oauth_creds.json
-            let oauth_creds = serde_json::json!({
-                "access_token": account.token.access_token,
-                "refresh_token": account.token.refresh_token,
-                "token_type": "Bearer",
-                "expiry_date": expiry_secs * 1000,
-                "id_token": account.token.id_token,
-                "scope": "https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile"
-            });
-            let oauth_creds_path = gemini_dir.join("oauth_creds.json");
-            let _ = crate::storage::atomic_write_secure(
-                &oauth_creds_path,
-                &serde_json::to_string_pretty(&oauth_creds)?,
-            );
 
-            // 2.3 Gemini CLI 当前活跃账号 ~/.gemini/google_accounts.json
-            let google_accounts = serde_json::json!({
-                "active": account.email,
-                "old": []
-            });
-            let google_accounts_path = gemini_dir.join("google_accounts.json");
-            let _ = crate::storage::atomic_write_secure(
-                &google_accounts_path,
-                &serde_json::to_string_pretty(&google_accounts)?,
-            );
-
-            // 2.4 active_account.json（含明文双 Token，严格走 0600 原子写入）
-            let agy_dir = gemini_dir.join("antigravity");
-            if !agy_dir.exists() {
-                let _ = fs::create_dir_all(&agy_dir);
-            }
-            let active_payload = serde_json::json!({
-                "id": account.id,
-                "email": account.email,
-                "access_token": account.token.access_token,
-                "refresh_token": account.token.refresh_token,
-                "project_id": account.token.project_id,
-                "updated_at": chrono::Utc::now().timestamp()
-            });
-            let _ = crate::storage::atomic_write_secure(
-                &agy_dir.join("active_account.json"),
-                &serde_json::to_string_pretty(&active_payload)?,
-            );
         }
 
         Ok(())

@@ -80,6 +80,14 @@ pub(crate) async fn refresh_remote_credits() -> (usize, usize) {
     (success, total)
 }
 
+pub(crate) async fn refresh_remote_credit(id: &str) -> Result<(), String> {
+    let acc = account::find_account(id).ok_or_else(|| "账号不存在".to_string())?;
+    let credit = credits::get_credit_expiry(&acc).await;
+    let ok = credit["ok"] == true;
+    cache_credit(id.to_string(), credit);
+    if ok { Ok(()) } else { Err("积分获取失败，请检查网络和授权".into()) }
+}
+
 fn checkin_cache() -> &'static RwLock<HashMap<String, Value>> {
     CHECKIN_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }

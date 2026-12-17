@@ -1874,6 +1874,42 @@ async fn execute_remote_command<R: Runtime>(
     let force = cmd.get("force").and_then(Value::as_bool).unwrap_or(false);
 
     match action {
+        "refresh_account" => {
+            if account_id.is_empty() { bail!("缺少账号"); }
+            match provider {
+                "codex" | "antigravity" => {
+                    let state = app.try_state::<Arc<UnifiedAppState>>().ok_or_else(|| anyhow!("客户端尚未就绪"))?;
+                    let kind = if provider == "codex" { ProviderKind::Codex } else { ProviderKind::Antigravity };
+                    if provider == "antigravity" {
+                        let lease = claim_refresh_or_use_cache(provider, account_id, 60, false).await;
+                        match lease {
+                            RefreshLeaseDecision::SkipWithCache { .. } => return Ok("协调中或使用缓存，暂未请求上游".into()),
+                            RefreshLeaseDecision::Proceed { lease_id, .. } => {
+                                let result = state.provider(kind).fetch_quota(account_id).await;
+                                complete_refresh_and_report(provider, account_id, lease_id.as_deref(), result.is_ok(), None).await;
+                                result?;
+                            }
+                        }
+                    } else { state.provider(kind).fetch_quota(account_id).await?; }
+                    state.emit_state_synced(app).await;
+                }
+                "copilot" => { copilot::copilot_refresh_quota(app.clone(), account_id.into(), Some(false)).await.map_err(|e| anyhow!(e))?; }
+                "cursor" => { cursor::cursor_refresh_quota(app.clone(), account_id.into(), Some(false)).await.map_err(|e| anyhow!(e))?; }
+                "workbuddy" => {
+                    let lease = claim_refresh_or_use_cache(provider, account_id, 60, false).await;
+                    match lease {
+                        RefreshLeaseDecision::SkipWithCache { .. } => return Ok("协调中或使用缓存，暂未请求上游".into()),
+                        RefreshLeaseDecision::Proceed { lease_id, .. } => {
+                            let result = crate::commands::workbuddy::refresh_remote_credit(account_id).await;
+                            complete_refresh_and_report(provider, account_id, lease_id.as_deref(), result.is_ok(), None).await;
+                            result.map_err(|e| anyhow!(e))?;
+                        }
+                    }
+                }
+                _ => bail!("不支持的平台"),
+            }
+            Ok("已处理单账号刷新，结果可能来自缓存".into())
+        }
         "sync_now" => {
             let receipt = execute_sync(app, "merge").await?;
             Ok(receipt.message)

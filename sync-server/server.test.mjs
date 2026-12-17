@@ -39,6 +39,40 @@ function makeEnvelope(label) {
   };
 }
 
+test("workbuddy task claims serialize per account and retain uncertain outcomes", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const post = async body => (await fetch(ctx.baseUrl + "/api/v1/coord/workbuddy-task", {
+    method: "POST", headers, body: JSON.stringify(body),
+  })).json();
+  const accountKey = "a".repeat(64);
+  try {
+    const claims = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      post({ operation: "claim", accountKey, task: "checkin", deviceId: "pc" + i })));
+    assert.equal(claims.filter(x => x.granted).length, 1);
+    const winner = claims.findIndex(x => x.granted);
+    assert.equal((await post({ operation: "complete", accountKey, task: "checkin",
+      deviceId: "wrong", leaseId: claims[winner].leaseId, status: "success" })).error, "invalid_lease");
+    assert.equal((await post({ operation: "complete", accountKey, task: "checkin",
+      deviceId: "pc" + winner, leaseId: claims[winner].leaseId, status: "success" })).ok, true);
+    assert.equal((await post({ operation: "claim", accountKey, task: "checkin", deviceId: "pc" })).reason, "already_completed");
+    const travel = await post({ operation: "claim", accountKey, task: "travel", deviceId: "pc" });
+    assert.equal(travel.granted, true);
+    assert.equal((await post({ operation: "claim", accountKey, task: "travel", deviceId: "other" })).reason, "in_flight_or_unknown");
+    assert.equal((await post({ operation: "complete", accountKey, task: "travel", deviceId: "pc",
+      leaseId: travel.leaseId, status: "unknown" })).ok, true);
+    assert.equal((await post({ operation: "claim", accountKey, task: "travel", deviceId: "other" })).reason, "in_flight_or_unknown");
+    const persisted = JSON.parse(await fs.readFile(path.join(ctx.tmpDir, "workbuddy-tasks.json"), "utf8"));
+    assert.equal(persisted[accountKey + ":travel"].status, "unknown");
+    assert.ok(!JSON.stringify(persisted).includes(travel.leaseId));
+    const unauthorized = await fetch(ctx.baseUrl + "/api/v1/coord/workbuddy-task", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ operation: "claim", accountKey, task: "travel", deviceId: "pc" }),
+    });
+    assert.equal(unauthorized.status, 401);
+  } finally { await ctx.close(); }
+});
+
 test("remote control state is reported, retained and gates command delivery", async () => {
   const ctx = await startTestServer();
   const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
@@ -61,6 +95,22 @@ test("remote control state is reported, retained and gates command delivery", as
   } finally {
     await ctx.close();
   }
+});
+
+test("single account refresh validates and targets Codex", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const post = async (body) => (await fetch(ctx.baseUrl + "/api/v1/coord/command", {
+    method: "POST", headers, body: JSON.stringify(body),
+  })).json();
+  try {
+    assert.equal((await post({ targetDeviceId: "pc", action: "refresh_account", provider: "codex" })).error, "missing_account_id");
+    assert.equal((await post({ targetDeviceId: "pc", action: "refresh_account", provider: "invalid", accountId: "a" })).error, "invalid_provider");
+    const created = await post({ targetDeviceId: "pc", action: "refresh_account", provider: "codex", accountId: "a" });
+    assert.equal(created.ok, true);
+    const pending = await (await fetch(ctx.baseUrl + "/api/v1/coord/commands?deviceId=pc", { headers })).json();
+    assert.equal(pending.commands[0].accountId, "a");
+  } finally { await ctx.close(); }
 });
 
 test("active accounts remain associated with each reporting device", async () => {
