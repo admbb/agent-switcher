@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agent-switcher"
-version = "0.2.27"
+version = "0.2.28"
 dependencies = [
  "am-core",
  "anyhow",
@@ -133,6 +133,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo",
  "thiserror 2.0.18",
  "tokio",

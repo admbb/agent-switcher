@@ -90,8 +90,8 @@ pub async fn dismiss_pending_switch(app: AppHandle, state: Shared<'_>, provider:
 #[tauri::command]
 pub async fn get_synced_state(state: Shared<'_>) -> Result<StateSyncedPayload, String> { Ok(state.build_synced_payload().await) }
 #[tauri::command]
-pub async fn start_antigravity_oauth(app: AppHandle, state: Shared<'_>) -> Result<UnifiedAccount, String> {
-    let result = state.antigravity.start_oauth().await.map_err(|e| e.to_string())?;
+pub async fn start_antigravity_oauth(app: AppHandle, state: Shared<'_>, account_id: Option<String>) -> Result<UnifiedAccount, String> {
+    let result = state.antigravity.start_oauth(account_id.as_deref()).await.map_err(|e| e.to_string())?;
     state.emit_state_synced(&app).await;
     Ok(result)
 }
@@ -153,5 +153,32 @@ pub async fn refresh_all_accounts_usage(app: AppHandle) -> Result<Vec<crate::typ
         #[cfg(desktop)]
         crate::tray::ingest_usage(&app, usages.clone());
         Ok(usages)
+    }
+}
+
+#[tauri::command]
+pub fn antigravity_oauth_settings(
+    gcp: bool, action: String, client_id: Option<String>, client_secret: Option<String>,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use am_core::auth::{windows_store, OAuthClient, BUILTIN_GCP_CLIENT_KEY, BUILTIN_STANDARD_CLIENT_KEY};
+        let key = if gcp { BUILTIN_GCP_CLIENT_KEY } else { BUILTIN_STANDARD_CLIENT_KEY };
+        match action.as_str() {
+            "save" => windows_store::save(key, client_id.as_deref().unwrap_or_default(), client_secret.as_deref().unwrap_or_default()),
+            "clear" => windows_store::clear(key),
+            "status" => Ok(()),
+            _ => return Err("未知凭据操作".into()),
+        }.map_err(|e| format!("Windows 凭据管理器：{e}"))?;
+        let pair = windows_store::load(key).map_err(|e| e.to_string())?;
+        if let Some((id, secret)) = pair {
+            return Ok(if id.trim().is_empty() || secret.trim().is_empty() { "missing" } else { "saved" }.into());
+        }
+        Ok(if OAuthClient::credentials(Some(key)).is_ok() { "external" } else { "missing" }.into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (gcp, action, client_id, client_secret);
+        Err("仅支持 Windows 凭据管理器".into())
     }
 }

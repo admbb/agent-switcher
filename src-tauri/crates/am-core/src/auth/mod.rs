@@ -1,3 +1,6 @@
+#[cfg(windows)]
+pub mod windows_store;
+
 use crate::types::TokenInfo;
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
@@ -105,31 +108,39 @@ impl OAuthClient {
         }
     }
 
+    pub fn client_key(client_key: Option<&str>) -> &'static str {
+        let key = client_key.unwrap_or_default().trim().to_ascii_lowercase();
+        if key == "enterprise" || key.contains("gcp") || key.contains("vertex") {
+            BUILTIN_GCP_CLIENT_KEY
+        } else {
+            BUILTIN_STANDARD_CLIENT_KEY
+        }
+    }
+
+    pub fn credentials(client_key: Option<&str>) -> Result<(&'static str, String, String, bool)> {
+        let key = Self::client_key(client_key);
+        let gcp = key == BUILTIN_GCP_CLIENT_KEY;
+        #[cfg(windows)]
+        if let Some((id, secret)) = windows_store::load(key)
+            .map_err(|e| anyhow!("Windows 凭据读取失败，请检查设置 → Antigravity OAuth（{e}）"))? {
+            return validate_pair(key, id, secret, gcp);
+        }
+        let (_, id, secret, _) = Self::resolve_client_credentials(client_key);
+        validate_pair(key, id, secret, gcp)
+    }
+
+    // Legacy sources only. The ACP plugin serializes these values to disk.
     /// 解析 OAuth 客户端配置：(resolved_client_key, client_id, client_secret, is_gcp_tos)
     ///
     /// 优先从运行时环境变量读取，未设置时回退读取 `~/.agent-switcher/antigravity-oauth.json`。
     pub fn resolve_client_credentials(
         client_key: Option<&str>,
     ) -> (&'static str, String, String, bool) {
-        let normalized = client_key
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(|k| k.to_ascii_lowercase());
         let file_cfg = load_local_oauth_client_config();
-        if let Some(ref key) = normalized {
-            if key == BUILTIN_GCP_CLIENT_KEY
-                || key == "enterprise"
-                || key.contains("gcp")
-                || key.contains("vertex")
-            {
-                let client_id = read_non_empty_env(ENV_GCP_CLIENT_ID)
-                    .or(file_cfg.gcp_client_id)
-                    .unwrap_or_default();
-                let client_secret = read_non_empty_env(ENV_GCP_CLIENT_SECRET)
-                    .or(file_cfg.gcp_client_secret)
-                    .unwrap_or_default();
-                return (BUILTIN_GCP_CLIENT_KEY, client_id, client_secret, true);
-            }
+        if Self::client_key(client_key) == BUILTIN_GCP_CLIENT_KEY {
+            let id = read_non_empty_env(ENV_GCP_CLIENT_ID).or(file_cfg.gcp_client_id);
+            let secret = read_non_empty_env(ENV_GCP_CLIENT_SECRET).or(file_cfg.gcp_client_secret);
+            return (BUILTIN_GCP_CLIENT_KEY, id.unwrap_or_default(), secret.unwrap_or_default(), true);
         }
         let client_id = read_non_empty_env(ENV_STANDARD_CLIENT_ID)
             .or(file_cfg.client_id)
@@ -152,6 +163,10 @@ impl OAuthClient {
         client_key: Option<&str>,
     ) -> (String, String) {
         let (resolved_key, client_id, _, _) = Self::resolve_client_credentials(client_key);
+        Self::authorization_url(redirect_uri, state, resolved_key, &client_id)
+    }
+
+    pub(crate) fn authorization_url(redirect_uri: &str, state: &str, resolved_key: &str, client_id: &str) -> (String, String) {
         let scopes = OAUTH_SCOPES.join(" ");
         let url = format!(
             "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}&access_type=offline&prompt=consent&include_granted_scopes=true",
@@ -177,19 +192,20 @@ impl OAuthClient {
         redirect_uri: &str,
         client_key: Option<&str>,
     ) -> Result<TokenInfo> {
-        let (resolved_key, client_id, client_secret, is_gcp_tos) =
-            Self::resolve_client_credentials(client_key);
+        self.exchange_authorization(code, redirect_uri, Self::credentials(client_key)?, None).await
+    }
 
-        if client_id.is_empty() || client_secret.is_empty() {
-            return Err(anyhow!(
-                "未配置 Antigravity OAuth 客户端凭据：请设置环境变量 {ENV_STANDARD_CLIENT_ID} / {ENV_STANDARD_CLIENT_SECRET}，或在 ~/.agent-switcher/antigravity-oauth.json 中配置。"
-            ));
-        }
+    pub(crate) async fn exchange_authorization(
+        &self, code: &str, redirect_uri: &str,
+        credentials: (&'static str, String, String, bool), verifier: Option<&str>,
+    ) -> Result<TokenInfo> {
+        let (resolved_key, client_id, client_secret, is_gcp_tos) = credentials;
 
         let mut params = HashMap::new();
         params.insert("client_id", client_id.as_str());
         params.insert("client_secret", client_secret.as_str());
         params.insert("code", code);
+        if let Some(value) = verifier { params.insert("code_verifier", value); }
         params.insert("grant_type", "authorization_code");
         params.insert("redirect_uri", redirect_uri);
 
@@ -204,11 +220,7 @@ impl OAuthClient {
         let body = res.text().await?;
 
         if !status.is_success() {
-            return Err(anyhow!(
-                "OAuth exchange failed with status {}: {}",
-                status,
-                body
-            ));
+            return Err(oauth_failure(status, &body, false));
         }
 
         let token_resp: GoogleTokenResponse = serde_json::from_str(&body)?;
@@ -219,7 +231,7 @@ impl OAuthClient {
             access_token: token_resp.access_token,
             refresh_token: token_resp
                 .refresh_token
-                .ok_or_else(|| anyhow!("No refresh_token returned by Google"))?,
+                .ok_or_else(|| anyhow!("授权失效：Google 未返回刷新令牌，请重新授权"))?,
             expires_in: Some(expires_in),
             token_type: token_resp.token_type,
             expiry_timestamp: Some(now + expires_in),
@@ -294,19 +306,7 @@ impl OAuthClient {
         refresh_token: &str,
         client_key: Option<&str>,
     ) -> Result<TokenInfo> {
-        let primary = Self::resolve_client_credentials(client_key);
-        let fallback = if primary.0 == BUILTIN_GCP_CLIENT_KEY {
-            Self::resolve_client_credentials(Some(BUILTIN_STANDARD_CLIENT_KEY))
-        } else {
-            Self::resolve_client_credentials(Some(BUILTIN_GCP_CLIENT_KEY))
-        };
-
-        if primary.1.is_empty() || primary.2.is_empty() {
-            return Err(anyhow!(
-                "未配置 Antigravity OAuth 客户端凭据：请设置环境变量 {ENV_STANDARD_CLIENT_ID} / {ENV_STANDARD_CLIENT_SECRET}，或在 ~/.agent-switcher/antigravity-oauth.json 中配置。"
-            ));
-        }
-
+        let primary = Self::credentials(client_key)?;
         match self
             .refresh_with_credentials(
                 refresh_token,
@@ -325,7 +325,8 @@ impl OAuthClient {
                     || status == reqwest::StatusCode::FORBIDDEN
                     || lower.contains("unauthorized_client")
                     || lower.contains("invalid_client");
-                if is_client_mismatch && !fallback.1.is_empty() && !fallback.2.is_empty() {
+                let other = if primary.3 { BUILTIN_STANDARD_CLIENT_KEY } else { BUILTIN_GCP_CLIENT_KEY };
+                if let Some(fallback) = is_client_mismatch.then(|| Self::credentials(Some(other)).ok()).flatten() {
                     if let Ok(info) = self
                         .refresh_with_credentials(
                             refresh_token,
@@ -339,11 +340,7 @@ impl OAuthClient {
                         return Ok(info);
                     }
                 }
-                Err(anyhow!(
-                    "OAuth refresh failed with status {}: {}",
-                    status,
-                    body
-                ))
+                Err(oauth_failure(status, &body, true))
             }
         }
     }
@@ -369,9 +366,36 @@ impl OAuthClient {
     }
 }
 
+fn validate_pair(key: &'static str, id: String, secret: String, gcp: bool) -> Result<(&'static str, String, String, bool)> {
+    let kind = if gcp { "企业 GCP" } else { "标准" };
+    anyhow::ensure!(!id.trim().is_empty() && !secret.trim().is_empty(),
+        "凭据缺失：请在设置 → Antigravity OAuth 配置{kind}客户端的 Client ID 和 Client Secret");
+    Ok((key, id.trim().into(), secret.trim().into(), gcp))
+}
+
+fn oauth_failure(status: reqwest::StatusCode, body: &str, refresh: bool) -> anyhow::Error {
+    let json = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    match json["error"].as_str() {
+        Some("invalid_grant") if refresh => anyhow!("授权失效（invalid_grant）：请核对 OAuth 客户端，并在设置 → Antigravity OAuth 重新绑定原账号"),
+        Some("invalid_grant") => anyhow!("授权码已失效，请重新发起 Google 授权"),
+        Some("invalid_client" | "unauthorized_client") => anyhow!("客户端凭据无效，请核对 Client ID 和 Client Secret"),
+        Some("access_denied" | "invalid_scope") => anyhow!("Google 拒绝授权，请检查客户端权限和授权范围"),
+        _ => anyhow!("Google OAuth 请求失败（HTTP {}），请稍后重试", status.as_u16()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_and_grant_errors_are_distinct() {
+        assert!(validate_pair("test", "id".into(), " ".into(), false).unwrap_err().to_string().contains("凭据缺失"));
+        let status = reqwest::StatusCode::BAD_REQUEST;
+        let grant = oauth_failure(status, r#"{"error":"invalid_grant","detail":"private"}"#, true).to_string();
+        assert!(grant.contains("授权失效") && !grant.contains("private"));
+        assert!(oauth_failure(status, r#"{"error":"invalid_client"}"#, true).to_string().contains("凭据无效"));
+    }
 
     #[test]
     fn resolves_personal_and_enterprise_clients() {

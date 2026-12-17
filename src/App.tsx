@@ -3228,6 +3228,7 @@ function App() {
 
       {isSettingsOpen && (
         <SettingsModal
+          agAccounts={agAccounts}
           activeProvider={activeProvider}
           initialAutoSwitchConfigs={{
             codex: syncedState.codex.autoSwitchConfig,

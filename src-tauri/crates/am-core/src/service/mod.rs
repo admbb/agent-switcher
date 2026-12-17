@@ -65,7 +65,7 @@ impl CoreDaemonService {
 
         // 需要刷新 AT
         if account.token.refresh_token.trim().is_empty() {
-            anyhow::bail!("Account {} has no refresh_token", account.email);
+            anyhow::bail!("授权失效：缺少刷新令牌，请在设置 → Antigravity OAuth 重新绑定账号");
         }
 
         info!(
@@ -80,6 +80,8 @@ impl CoreDaemonService {
             .await
         {
             Ok(new_token) => {
+                account.token.oauth_client_key = new_token.oauth_client_key;
+                account.token.is_gcp_tos = new_token.is_gcp_tos;
                 account.token.access_token = new_token.access_token;
                 account.token.expires_in = new_token.expires_in;
                 account.token.expiry_timestamp = new_token.expiry_timestamp;
@@ -101,7 +103,7 @@ impl CoreDaemonService {
                     "Failed to refresh access token for {}: {}",
                     account.email, e
                 );
-                Err(e)
+                Err(refresh_error(e, expiry <= now, account.token.access_token.trim().is_empty()))
             }
         }
     }
@@ -461,4 +463,17 @@ impl CoreDaemonService {
 
         Ok(())
     }
+}
+
+fn refresh_error(e: anyhow::Error, expired: bool, empty: bool) -> anyhow::Error {
+    let message = e.to_string();
+    if message.starts_with("授权") || message.contains("凭据") { return e; }
+    let reason = if empty { "缺少 Access Token" } else if expired { "Access Token 已过期" } else { "Access Token 即将过期" };
+    anyhow::anyhow!("{reason}，刷新失败：{e}")
+}
+
+#[test]
+fn expired_token_keeps_network_cause() {
+    assert!(refresh_error(anyhow::anyhow!("网络异常"), true, false).to_string().contains("已过期，刷新失败：网络异常"));
+    assert_eq!(refresh_error(anyhow::anyhow!("授权失效"), true, false).to_string(), "授权失效");
 }

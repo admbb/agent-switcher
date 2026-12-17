@@ -63,11 +63,11 @@ impl AntigravityProvider {
         map_quota_summary(quota)
     }
 
-    pub async fn start_oauth(&self) -> Result<UnifiedAccount> {
+    pub async fn start_oauth(&self, account_id: Option<&str>) -> Result<UnifiedAccount> {
         let _guard = self.lock.lock().await;
         let account = self
             .manager
-            .login_via_oauth_loopback(|url| {
+            .authorize_loopback(account_id, |url| {
                 let _ = webbrowser::open(url);
             })
             .await?;
@@ -129,11 +129,15 @@ impl AntigravityProvider {
             Ok((manager.get_active_hosts(), manager.list_full_accounts()?))
         })
         .await??;
-        anyhow::ensure!(
-            accounts.iter().any(|a| a.id == target_id),
-            "Account not found: {}",
-            target_id
-        );
+        let selected = accounts.iter().find(|a| a.id == target_id)
+            .ok_or_else(|| anyhow::anyhow!("Account not found: {}", target_id))?;
+        let needs_refresh = selected.token.access_token.trim().is_empty()
+            || selected.token.expiry_timestamp.unwrap_or_default() <= chrono::Utc::now().timestamp() + 300;
+        if needs_refresh {
+            anyhow::ensure!(!selected.token.refresh_token.trim().is_empty(),
+                "授权失效：请在设置 → Antigravity OAuth 重新绑定账号");
+            am_core::auth::OAuthClient::credentials(selected.token.oauth_client_key.as_deref())?;
+        }
         let from_account_id = accounts
             .iter()
             .find(|a| is_active_for_target(a, &hosts, target))

@@ -512,7 +512,7 @@ impl AntigravityManager {
         if need_refresh_token {
             let refreshed_token = match self
                 .oauth
-                .refresh_access_token(&account.token.refresh_token)
+                .refresh_access_token_with_client(&account.token.refresh_token, account.token.oauth_client_key.as_deref())
                 .await
             {
                 Ok(tok) => tok,
@@ -529,6 +529,8 @@ impl AntigravityManager {
                 }
             };
             // 仅合并更新新令牌字段，保留已有的 project_id、id_token 与 is_gcp_tos
+            account.token.oauth_client_key = refreshed_token.oauth_client_key;
+            account.token.is_gcp_tos = refreshed_token.is_gcp_tos;
             account.token.access_token = refreshed_token.access_token;
             account.token.expires_in = refreshed_token.expires_in;
             account.token.expiry_timestamp = refreshed_token.expiry_timestamp;
@@ -992,14 +994,22 @@ impl AntigravityManager {
         token_info: crate::types::TokenInfo,
         tags: Vec<String>,
     ) -> Result<Account> {
+        self.save_authorized_account(token_info, tags, None).await
+    }
+
+    async fn save_authorized_account(
+        &self, token_info: crate::types::TokenInfo, tags: Vec<String>, expected_id: Option<&str>,
+    ) -> Result<Account> {
         let user_info = self.oauth.fetch_user_info(&token_info.access_token).await?;
 
         let existing = self
             .storage
-            .list_full_accounts()
-            .unwrap_or_default()
+            .list_full_accounts()?
             .into_iter()
-            .find(|a| a.email.eq_ignore_ascii_case(&user_info.email));
+            .find(|a| matches_authorization(&a.id, &a.email, expected_id, &user_info.email));
+        if expected_id.is_some() && existing.is_none() {
+            anyhow::bail!("Google 账号与所选账号不一致或原账号已移除，未修改任何账号");
+        }
 
         let (id, account) = if let Some(mut acc) = existing {
             let id = acc.id.clone();
@@ -1344,7 +1354,21 @@ impl AntigravityManager {
     where
         F: FnOnce(&str),
     {
+        self.authorize_loopback(None, open_url).await
+    }
+
+    pub async fn authorize_loopback<F>(&self, expected_id: Option<&str>, open_url: F) -> Result<Account>
+    where F: FnOnce(&str),
+    {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let account = expected_id.map(|id| self.storage.get_account(id)).transpose()?.flatten();
+        anyhow::ensure!(expected_id.is_none() || account.is_some(), "找不到待绑定账号");
+        let key = account.as_ref().and_then(|a| a.token.oauth_client_key.as_deref());
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use sha2::{Digest, Sha256};
+        let credentials = auth::OAuthClient::credentials(key)?;
+        let verifier = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1353,20 +1377,22 @@ impl AntigravityManager {
 
         let redirect_uri = format!("http://127.0.0.1:{}/callback", port);
         let expected_state = uuid::Uuid::new_v4().to_string();
-        let auth_url = auth::OAuthClient::build_auth_url(&redirect_uri, &expected_state);
+        let (url, _) = auth::OAuthClient::authorization_url(
+            &redirect_uri, &expected_state, credentials.0, &credentials.1,
+        );
+        let auth_url = format!("{url}&code_challenge={challenge}&code_challenge_method=S256");
 
         open_url(&auth_url);
 
         let (mut socket, _) =
             tokio::time::timeout(std::time::Duration::from_secs(120), listener.accept())
                 .await
-                .map_err(|_| anyhow!("OAuth login timed out (120s). Please try again."))?
+                .map_err(|_| anyhow!("Google 授权超时（120 秒），请重试"))?
                 .map_err(|e| anyhow!("Failed to accept callback connection: {}", e))?;
 
         let mut buf = [0u8; 2048];
-        let n = socket
-            .read(&mut buf)
-            .await
+        let n = tokio::time::timeout(std::time::Duration::from_secs(10), socket.read(&mut buf))
+            .await.map_err(|_| anyhow!("授权回调读取超时"))?
             .map_err(|e| anyhow!("Failed to read OAuth callback: {}", e))?;
         let request = String::from_utf8_lossy(&buf[..n]);
 
@@ -1400,16 +1426,23 @@ impl AntigravityManager {
             None => {
                 let err_resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><h2>❌ Authorization Failed: Missing code</h2></body></html>";
                 let _ = socket.write_all(err_resp.as_bytes()).await;
-                return Err(anyhow!("Authorization code not found in callback"));
+                return Err(anyhow!("授权已取消或未返回授权码"));
             }
         };
 
         let token_info = self
             .oauth
-            .exchange_code(code, &redirect_uri)
+            .exchange_authorization(&urlencoding::decode(code)?, &redirect_uri, credentials, Some(&verifier))
             .await
             .map_err(|e| anyhow!("Token exchange failed: {}", e))?;
 
+        let account = match self.save_authorized_account(token_info, vec![], expected_id).await {
+            Ok(account) => account,
+            Err(e) => {
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\nAuthorization failed. See Agent Switcher.").await;
+                return Err(e);
+            }
+        };
         let success_html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
             <!DOCTYPE html><html><head><meta charset='utf-8'><title>Antigravity Manager</title></head>\
             <body style='font-family:-apple-system,BlinkMacSystemFont,sans-serif;background:#09090b;color:#f4f4f5;text-align:center;padding:60px 20px;'>\
@@ -1420,9 +1453,7 @@ impl AntigravityManager {
             </div></body></html>";
         let _ = socket.write_all(success_html.as_bytes()).await;
 
-        self.add_account_by_token(&token_info.refresh_token, vec![])
-            .await
-            .map_err(|e| anyhow!("Failed to save account: {}", e))
+        Ok(account)
     }
 
     /// 跨平台采集系统环境、宿主安装与存活状态诊断信息（供 GUI 与 CLI `doctor` 共用）
@@ -1620,8 +1651,19 @@ struct HostCredentialSignals {
     acp_resolved: Option<(Option<String>, String)>,
 }
 
+fn matches_authorization(id: &str, email: &str, expected_id: Option<&str>, returned_email: &str) -> bool {
+    !email.is_empty() && email.eq_ignore_ascii_case(returned_email)
+        && expected_id.is_none_or(|expected| expected == id)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rebind_requires_both_account_id_and_email() {
+        assert!(super::matches_authorization("1", "a@example.org", Some("1"), "A@example.org"));
+        assert!(!super::matches_authorization("1", "a@example.org", Some("1"), "b@example.org"));
+        assert!(!super::matches_authorization("2", "a@example.org", Some("1"), "a@example.org"));
+    }
     use super::*;
 
     #[test]

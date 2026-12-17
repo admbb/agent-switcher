@@ -1,3 +1,4 @@
+import { AntigravityOAuthSettings } from "./AntigravityOAuthSettings";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopReopenPreference } from "../lib/desktopReopen";
 import type { CodexClosePreference } from "../lib/codexClosePreference";
@@ -27,6 +28,7 @@ interface DisplaySettings {
 }
 
 interface SettingsModalProps {
+  agAccounts: import("../types").UnifiedAccount[];
   activeProvider: ActivePlatform;
   initialAutoSwitchConfigs?: Partial<Record<ProviderKind, AutoSwitchConfig>>;
   onSaveAutoSwitchConfig?: (
@@ -43,6 +45,7 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({
+  agAccounts,
   activeProvider,
   initialAutoSwitchConfigs,
   onSaveAutoSwitchConfig,
@@ -372,6 +375,9 @@ export function SettingsModal({
           </h2>
         </div>
         <div className="p-5 space-y-3 max-h-[65vh] overflow-y-auto">
+          {desktop && navigator.userAgent.includes("Windows") && (
+            <AntigravityOAuthSettings accounts={agAccounts} />
+          )}
           {/* Auto-Switch Section (independent per provider) */}
           <div className="space-y-3 rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-gray-800 dark:bg-gray-950/40">
             <div className="flex items-center justify-between gap-2">
