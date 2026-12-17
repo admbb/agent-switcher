@@ -362,6 +362,15 @@
       return Math.floor(diff / 3600) + "小时前";
     }
 
+    function resetTime(ts) {
+      if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "重置时间未知";
+      const date = new Date(ts < 1e11 ? ts * 1000 : ts);
+      if (Number.isNaN(date.getTime())) return "重置时间未知";
+      return "重置于 " + date.toLocaleString("zh-CN", {
+        year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+      });
+    }
+
     function barTone(pct) {
       if (pct <= 10) return "err";
       if (pct <= 30) return "warn";
@@ -505,6 +514,7 @@
                       return `<div class="bar-wrap">
                         <div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${pct}%</span></div>
                         <div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></div></div>
+                        <div class="muted" style="font-size:10px;margin-top:3px;">${esc(resetTime(q.resetAt))}</div>
                       </div>`;
                     })
                     .join("");
