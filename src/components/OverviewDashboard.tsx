@@ -120,10 +120,8 @@ function SlimQuotaRow({
   );
 }
 
-// Medium-wide screens use a balanced 3 + 2 layout. Ultra-wide screens fit all five.
 const platformCardClass =
-  "min-w-0 flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900 " +
-  "min-[1460px]:col-span-2 min-[1460px]:nth-[n+4]:col-span-3 min-[2400px]:col-span-1 min-[2400px]:nth-[n+4]:col-span-1";
+  "min-w-0 flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900";
 
 function TokenChart({ ag, codex, preset }: {
   ag: LocalTokenUsageReport | null;
@@ -318,7 +316,7 @@ export function OverviewDashboard({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 min-[980px]:grid-cols-2 min-[1460px]:grid-cols-6 min-[2400px]:grid-cols-5">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
       {/* 1. Antigravity Overview Card */}
       <div className={platformCardClass}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">

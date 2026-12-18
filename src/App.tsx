@@ -9,6 +9,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { CopilotPanel } from "./components/CopilotPanel";
 import { CursorPanel } from "./components/CursorPanel";
 import { LanControlModal } from "./components/LanControlModal";
+import { Memo } from "./components/Memo";
 import { WebServerModal, type WebServerStatus } from "./components/WebServerModal";
 import { finishForceClose, type DesktopReopenPreference } from "./lib/desktopReopen";
 import type { CodexClosePreference } from "./lib/codexClosePreference";
@@ -274,6 +275,7 @@ function App() {
   const [cursorLoading, setCursorLoading] = useState(false);
   const [cursorRefreshing, setCursorRefreshing] = useState(false);
   const [isLanControlOpen, setIsLanControlOpen] = useState(false);
+  const [memoOpen, setMemoOpen] = useState(false);
   const [isWebServerModalOpen, setIsWebServerModalOpen] = useState(false);
   const [webServerStatus, setWebServerStatus] = useState<WebServerStatus>({
     running: false,
@@ -1964,7 +1966,7 @@ function App() {
           )}
         </div>
 
-        <div className={`mx-auto px-4 sm:px-6 py-3 space-y-2.5 ${activeProvider === "home" ? "" : "max-w-5xl"}`}>
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 space-y-2.5">
           {/* Row 1: Brand, platform status pills, and utility actions */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -2543,6 +2545,8 @@ function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {isTauriRuntime() && <button type="button" onClick={() => setMemoOpen(true)}
+                className="h-9 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium whitespace-nowrap hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-700">备忘录</button>}
               <button
                 type="button"
                 onClick={() => setIsLanControlOpen(true)}
@@ -2581,7 +2585,7 @@ function App() {
       </header>
 
       {/* Main Content */}
-      <main className={`mx-auto px-4 sm:px-6 pt-4 pb-8 ${activeProvider === "home" ? "" : "max-w-5xl"}`}>
+      <main className="max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-8">
         <PendingSwitchBanner
           pendingSwitches={pendingSwitches}
           activeProvider={
@@ -3532,6 +3536,7 @@ function App() {
           </div>
         </div>
       )}
+      {memoOpen && <Memo onClose={() => setMemoOpen(false)} />}
       {isLanControlOpen && (
         <LanControlModal
           onClose={() => setIsLanControlOpen(false)}
