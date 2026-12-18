@@ -1964,7 +1964,7 @@ function App() {
           )}
         </div>
 
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 space-y-2.5">
+        <div className={`mx-auto px-4 sm:px-6 py-3 space-y-2.5 ${activeProvider === "home" ? "" : "max-w-5xl"}`}>
           {/* Row 1: Brand, platform status pills, and utility actions */}
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -2581,7 +2581,7 @@ function App() {
       </header>
 
       {/* Main Content */}
-      <main className="max-w-5xl mx-auto px-6 pt-4 pb-8">
+      <main className={`mx-auto px-4 sm:px-6 pt-4 pb-8 ${activeProvider === "home" ? "" : "max-w-5xl"}`}>
         <PendingSwitchBanner
           pendingSwitches={pendingSwitches}
           activeProvider={

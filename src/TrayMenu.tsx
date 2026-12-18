@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { compactAccountLabel } from "./lib/accountLabel";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   DEFAULT_AUTO_SWITCH_CONFIG,
   DEFAULT_WB_AUTO_ROTATE_CONFIG,
   STATE_SYNCED_EVENT,
   WORKBUDDY_UPDATED_EVENT,
   type AccountInfo,
+  type CopilotAccountView,
+  type CursorAccountView,
   type AccountStatus,
   type AccountUsageStats,
   type AutoSwitchConfig,
@@ -31,7 +35,6 @@ import {
 import { formatSubscriptionExpiryInfo } from "./components/SubscriptionExpiryBadge";
 import {
   formatCredits,
-  getWorkBuddyAccountLabel,
   isCliActiveAccount,
   isDesktopActiveAccount,
   isExpiringWithin7Days,
@@ -75,34 +78,10 @@ function formatPlan(plan: string | null): string | null {
 }
 
 // Color classes for a rate-limit window based on remaining %, matching the main app.
-function remainingTone(remaining: number): {
-  text: string;
-  bar: string;
-  dot: string;
-  badge: string;
-} {
-  if (remaining <= 10) {
-    return {
-      text: "text-red-500 dark:text-red-400",
-      bar: "bg-red-500",
-      dot: "bg-red-500",
-      badge: "bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300",
-    };
-  }
-  if (remaining <= 30) {
-    return {
-      text: "text-amber-500 dark:text-amber-400",
-      bar: "bg-amber-500",
-      dot: "bg-amber-500",
-      badge: "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300",
-    };
-  }
-  return {
-    text: "text-green-600 dark:text-green-400",
-    bar: "bg-emerald-500",
-    dot: "bg-emerald-500",
-    badge: "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300",
-  };
+function remainingTone(remaining: number) {
+  if (remaining <= 10) return "bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300";
+  if (remaining <= 30) return "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300";
+  return "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300";
 }
 
 function getRestrictedIndicator(status: AccountStatus): {
@@ -202,7 +181,56 @@ function retainUsageForAccounts(
   );
 }
 
-type TrayTab = ProviderKind | "workbuddy";
+type ExtraTab = "copilot" | "cursor";
+type ExtraAccount = CopilotAccountView | CursorAccountView;
+type TrayTab = ProviderKind | "workbuddy" | ExtraTab;
+
+function isExtra(tab: TrayTab): tab is ExtraTab {
+  return tab === "copilot" || tab === "cursor";
+}
+
+const resizeZones = [
+  ["North", "top-0 inset-x-3 h-1 cursor-ns-resize"],
+  ["South", "bottom-0 inset-x-3 h-1 cursor-ns-resize"],
+  ["West", "left-0 inset-y-3 w-1 cursor-ew-resize"],
+  ["East", "right-0 inset-y-3 w-1 cursor-ew-resize"],
+  ["NorthWest", "left-0 top-0 size-3 cursor-nwse-resize"],
+  ["NorthEast", "right-0 top-0 size-3 cursor-nesw-resize"],
+  ["SouthWest", "left-0 bottom-0 size-3 cursor-nesw-resize"],
+  ["SouthEast", "right-0 bottom-0 size-3 cursor-nwse-resize"],
+] as const;
+
+function TrayRow({ active, label, title, onSwitch, busy, switching, children }: {
+  active: boolean;
+  label: string;
+  title?: string;
+  onSwitch: () => void;
+  busy: boolean;
+  switching: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button type="button" title={title || label} aria-pressed={active}
+      onClick={onSwitch} disabled={busy}
+      className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-2 text-left text-xs transition-colors hover:bg-gray-100 disabled:opacity-60 dark:hover:bg-gray-800 ${active ? "bg-gray-100 dark:bg-gray-800" : ""}`}>
+      <span aria-hidden className="w-4 shrink-0 text-center text-sm font-bold text-emerald-500">
+        {switching ? "…" : active ? "✓" : ""}
+      </span>
+      <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{label}</span>
+      <span className="flex max-w-[55%] flex-wrap items-center justify-end gap-1 text-[11px] font-semibold tabular-nums [overflow-wrap:anywhere]">
+        {children}
+      </span>
+    </button>
+  );
+}
+
+function QuotaBadge({ label, pct, title }: { label: string; pct: number; title?: string }) {
+  return (
+    <span title={title} className={`rounded px-1.5 py-0.5 ${remainingTone(pct)}`}>
+      {label && label + " "}{Math.round(pct)}%
+    </span>
+  );
+}
 
 function TrayMenu() {
   const [activeTab, setActiveTab] = useState<TrayTab>("codex");
@@ -214,6 +242,64 @@ function TrayMenu() {
   const [loading, setLoading] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [extraAccounts, setExtraAccounts] = useState<ExtraAccount[] | null>(null);
+  const extraRequest = useRef(0);
+  const loadExtra = useCallback(async (tab: ExtraTab, force = false) => {
+    const request = ++extraRequest.current;
+    try {
+      const rows = await invokeBackend<ExtraAccount[]>(
+        force ? `${tab}_refresh_all` : `${tab}_list_accounts`,
+        force ? { force: true } : undefined
+      );
+      if (request === extraRequest.current) {
+        setExtraAccounts([...rows].sort((a, b) => Number(b.isActive) - Number(a.isActive)));
+      }
+    } catch (err) {
+      if (request === extraRequest.current) {
+        setExtraAccounts(prev => prev ?? []);
+        setError(formatError(err));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isExtra(activeTab)) return;
+    const reload = () => void loadExtra(activeTab);
+    reload();
+    let disposed = false;
+    const stops: Array<() => void> = [];
+    if (isTauriRuntime()) {
+      void import("@tauri-apps/api/event").then(async ({ listen }) => {
+        for (const event of [TRAY_REFRESH_EVENT, `${activeTab}-updated`]) {
+          const stop = await listen(event, reload);
+          if (disposed) stop();
+          else stops.push(stop);
+        }
+      });
+    }
+    return () => {
+      disposed = true;
+      extraRequest.current++;
+      stops.forEach(stop => stop());
+    };
+  }, [activeTab, loadExtra]);
+
+  const switchExtra = async (tab: ExtraTab, account: ExtraAccount) => {
+    setSwitchingId(account.id);
+    setError(null);
+    try {
+      if (!account.isActive) {
+        await invokeBackend(`${tab}_switch_account`, { accountId: account.id });
+        await loadExtra(tab);
+      }
+      await invokeBackend("hide_tray_window");
+    } catch (err) {
+      setError(formatError(err));
+    } finally {
+      setSwitchingId(null);
+    }
+  };
+
   const [usageById, setUsageById] = useState<Record<string, UsageInfo>>({});
   const [statsById, setStatsById] = useState<Record<string, AccountUsageStats>>({});
   const [refreshing, setRefreshing] = useState(false);
@@ -397,7 +483,9 @@ function TrayMenu() {
   // Manual refresh: re-pull active provider accounts and fetch fresh usage/quotas.
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
+    setError(null);
     try {
+      if (isExtra(activeTab)) return await loadExtra(activeTab, true);
       if (activeTab === "workbuddy") {
         await invokeBackend("wb_refresh_credits", { variant: wbVariant });
         const snap = await invokeBackend<WorkBuddySnapshot>("wb_get_snapshot");
@@ -455,7 +543,7 @@ function TrayMenu() {
     } finally {
       setRefreshing(false);
     }
-  }, [activeTab, loadActiveStats, loadUnifiedState, loadUsage]);
+  }, [activeTab, loadActiveStats, loadUnifiedState, loadUsage, loadExtra, wbVariant]);
 
   const handleAutoWarmupToggle = useCallback(async () => {
     const next = !autoWarmupAllEnabled;
@@ -510,6 +598,7 @@ function TrayMenu() {
       }
       return;
     }
+    if (isExtra(activeTab)) return;
     const currentConfig =
       syncedState[activeTab]?.autoSwitchConfig ?? DEFAULT_AUTO_SWITCH_CONFIG;
     const nextConfig: AutoSwitchConfig = {
@@ -791,7 +880,7 @@ function TrayMenu() {
   );
 
   const handleQuickConfirmPending = useCallback(async () => {
-    if (activeTab === "workbuddy") return;
+    if (activeTab === "workbuddy" || isExtra(activeTab)) return;
     setPendingActionBusy(true);
     setError(null);
     try {
@@ -813,7 +902,7 @@ function TrayMenu() {
   }, [activeTab, load]);
 
   const handleQuickDismissPending = useCallback(async () => {
-    if (activeTab === "workbuddy") return;
+    if (activeTab === "workbuddy" || isExtra(activeTab)) return;
     setPendingActionBusy(true);
     setError(null);
     try {
@@ -856,16 +945,33 @@ function TrayMenu() {
       })
     : [];
   const activePendingSwitch =
-    activeTab === "workbuddy" ? null : syncedState[activeTab].pendingSwitch;
+    activeTab === "workbuddy" || isExtra(activeTab) ? null : syncedState[activeTab].pendingSwitch;
+  const pendingTarget = activePendingSwitch && (
+    (activePendingSwitch.provider === "codex" ? accounts : agAccounts)
+      .find(account => account.id === activePendingSwitch.targetAccountId) ??
+    { id: activePendingSwitch.targetAccountId, name: activePendingSwitch.targetAccountLabel }
+  );
   const activeAutoSwitchEnabled =
     activeTab === "workbuddy"
       ? (wbSnapshot?.autoRotateConfig?.enabled ?? false)
-      : syncedState[activeTab].autoSwitchConfig.enabled;
+      : !isExtra(activeTab) && syncedState[activeTab].autoSwitchConfig.enabled;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden rounded-xl border border-gray-200 bg-white text-gray-900 shadow-2xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden rounded-xl border border-gray-200 bg-white text-gray-900 shadow-2xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
+      {resizeZones.map(([direction, zone]) => (
+        <div key={direction} title="拖动调整菜单大小" className={`absolute z-50 ${zone}`}
+          onMouseDown={event => {
+            if (event.button !== 0 || !isTauriRuntime()) return;
+            event.preventDefault();
+            void getCurrentWindow().startResizeDragging(direction).catch(err => setError(formatError(err)));
+          }}>
+          {direction === "SouthEast" && <svg viewBox="0 0 12 12" className="text-gray-400">
+            <path d="M1 9L9 1M5 9L9 5" stroke="currentColor" strokeWidth="1.5" />
+          </svg>}
+        </div>
+      ))}
       {/* Header with Mini Segmented Tab Switcher */}
-      <div className="flex items-center gap-1.5 border-b border-gray-100 px-2.5 py-2 dark:border-gray-800">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-gray-100 px-2.5 py-2 dark:border-gray-800">
         <div
           role="tablist"
           aria-label="Tray platform"
@@ -876,18 +982,23 @@ function TrayMenu() {
               { id: "codex", label: "Codex" },
               { id: "antigravity", label: "AG" },
               { id: "workbuddy", label: "WB" },
+              { id: "copilot", label: "Copilot" },
+              { id: "cursor", label: "Cursor" },
             ] as const
           ).map((tab) => {
             const selected = activeTab === tab.id;
             const hasPending =
-              tab.id !== "workbuddy" && syncedState[tab.id].pendingSwitch !== null;
+              tab.id !== "workbuddy" && !isExtra(tab.id) && syncedState[tab.id].pendingSwitch !== null;
             return (
               <button
                 key={tab.id}
                 type="button"
                 role="tab"
+                disabled={switchingId !== null}
                 aria-selected={selected}
                 onClick={() => {
+                  if (activeTab === tab.id) return;
+                  setExtraAccounts(null);
                   setActiveTab(tab.id);
                   setError(null);
                 }}
@@ -1027,7 +1138,7 @@ function TrayMenu() {
             className="min-w-0 flex-1 truncate font-medium"
             title={`${activePendingSwitch.reason} → ${activePendingSwitch.targetAccountLabel}`}
           >
-            切至 → {activePendingSwitch.targetAccountLabel}
+            切至 → {pendingTarget && compactAccountLabel(pendingTarget)}
           </span>
           <button
             type="button"
@@ -1049,8 +1160,29 @@ function TrayMenu() {
       )}
 
       {/* Account List — fills remaining tray height cleanly with sleek thin scrollbar */}
-      <div className="tray-scroll flex-1 min-h-0 overflow-y-auto px-2 py-1.5">
-        {activeTab === "workbuddy" ? (
+      <div key={activeTab} className="tray-scroll flex-1 min-h-0 overflow-y-auto px-2 py-1.5">
+        {isExtra(activeTab) ? (
+          !extraAccounts?.length ? (
+            <div className="py-6 text-center text-xs text-gray-500">
+              {extraAccounts ? `暂无 ${activeTab === "cursor" ? "Cursor" : "Copilot"} 账号` : "加载中…"}
+            </div>
+          ) : extraAccounts.map(account => {
+            const label = compactAccountLabel(account);
+            const status = getRestrictedIndicator(account.status);
+            return (
+              <TrayRow key={account.id} active={account.isActive} label={label}
+                title={[label, account.email, account.statusReason].filter(Boolean).join(" · ")}
+                busy={switchingId !== null} switching={switchingId === account.id}
+                onSwitch={() => void switchExtra(activeTab, account)}>
+                {status && <span className={status.className}>{status.label}</span>}
+                {account.quotas.length ? account.quotas.map(q => (
+                  <QuotaBadge key={q.id} label={q.label} pct={q.remainingPct}
+                    title={q.resetAt ? new Date(q.resetAt * 1000).toLocaleString() + " 重置" : undefined} />
+                )) : "暂无额度"}
+              </TrayRow>
+            );
+          })
+        ) : activeTab === "workbuddy" ? (
           wbLoading && !wbSnapshot ? (
             <div className="px-2 py-6 text-center text-xs text-gray-500 dark:text-gray-400">
               加载 WorkBuddy 账号中...
@@ -1062,7 +1194,7 @@ function TrayMenu() {
           ) : (
             <div className="space-y-0.5">
               {wbAccounts.map((acc) => {
-                const label = getWorkBuddyAccountLabel(acc);
+                const label = compactAccountLabel(acc);
                 const desktopActive = isDesktopActiveAccount(
                   acc,
                   wbSnapshot?.cnStatus,
@@ -1074,35 +1206,9 @@ function TrayMenu() {
                 const expiringSoon = isExpiringWithin7Days(credit);
                 const remaining = credit?.ok ? credit.totalRemaining : null;
                 return (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    disabled={switchingId !== null}
-                    onClick={() => void handleSwitchWb(acc.id)}
-                    className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-60 ${
-                      isActive
-                        ? "bg-gray-100 dark:bg-gray-800"
-                        : "hover:bg-gray-100 dark:hover:bg-gray-800"
-                    }`}
-                  >
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                      {isActive && (
-                        <svg
-                          className="h-4 w-4 text-emerald-500"
-                          viewBox="0 0 20 20"
-                          fill="currentColor"
-                        >
-                          <path
-                            fillRule="evenodd"
-                            d="M16.7 5.3a1 1 0 010 1.4l-7.5 7.5a1 1 0 01-1.4 0L3.3 9.7a1 1 0 011.4-1.4l3.3 3.3 6.8-6.8a1 1 0 011.4 0z"
-                            clipRule="evenodd"
-                          />
-                        </svg>
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-900 dark:text-gray-100">
-                      {label}
-                    </span>
+                  <TrayRow key={acc.id} active={isActive} label={label} title={[label, acc.email].filter(Boolean).join(" · ")}
+                    busy={switchingId !== null} switching={switchingId === acc.id}
+                    onSwitch={() => void handleSwitchWb(acc.id)}>
                     {expiringSoon && (
                       <span
                         className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
@@ -1116,10 +1222,7 @@ function TrayMenu() {
                         ? formatCredits(remaining)
                         : "--"}
                     </span>
-                    {switchingId === acc.id && (
-                      <span className="shrink-0 text-xs text-gray-400">...</span>
-                    )}
-                  </button>
+                  </TrayRow>
                 );
               })}
             </div>
@@ -1162,121 +1265,23 @@ function TrayMenu() {
                   : [];
 
               return (
-                <button
-                  key={account.id}
-                  onClick={() => void handleSwitch(account)}
-                  disabled={switchingId !== null}
-                  className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-60 ${
-                    account.is_active
-                      ? "bg-gray-100 dark:bg-gray-800"
-                      : "hover:bg-gray-100 dark:hover:bg-gray-800"
-                  }`}
-                >
-                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
-                    {account.is_active && (
-                      <svg
-                        className="h-4 w-4 text-emerald-500"
-                        viewBox="0 0 20 20"
-                        fill="currentColor"
-                      >
-                        <path
-                          fillRule="evenodd"
-                          d="M16.7 5.3a1 1 0 010 1.4l-7.5 7.5a1 1 0 01-1.4 0L3.3 9.7a1 1 0 011.4-1.4l3.3 3.3 6.8-6.8a1 1 0 011.4 0z"
-                          clipRule="evenodd"
-                        />
-                      </svg>
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
-                        {account.name}
-                      </span>
-                      {subInfo && subInfo.hasValue && (
-                        <span
-                          className={`shrink-0 text-[10px] font-medium ${subInfo.toneClass}`}
-                          title={subInfo.label}
-                        >
-                          {subInfo.shortLabel}
-                        </span>
-                      )}
-                      {plan && (
-                        <span className="shrink-0 rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium text-gray-700 dark:bg-gray-700 dark:text-gray-200">
-                          {plan}
-                        </span>
-                      )}
-                    </span>
-                    {windows.length > 0 ? (
-                      <span className="mt-1.5 block space-y-1.5">
-                        {windows.map((w) => {
-                          const remaining = Math.max(0, 100 - w.used);
-                          const tone = remainingTone(remaining);
-                          const reset = formatResetAt(w.resetAt);
-                          const exactReset = formatExactResetTime(
-                            w.resetAt,
-                            w.label === "周额度"
-                          );
-                          return (
-                            <span key={w.label} className="block">
-                              <span className="flex items-center gap-1">
-                                <span className="text-[11px] font-medium text-gray-700 dark:text-gray-200">
-                                  {w.label}
-                                </span>
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${tone.dot}`}
-                                />
-                              </span>
-                              <span className="mt-0.5 block h-1.5 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-800">
-                                <span
-                                  className={`block h-full rounded-full ${tone.bar}`}
-                                  style={{ width: `${Math.min(remaining, 100)}%` }}
-                                />
-                              </span>
-                              <span className="mt-0.5 flex justify-between text-[11px] text-gray-500 dark:text-gray-400">
-                                <span className={tone.text}>
-                                  剩余 {remaining.toFixed(0)}%
-                                </span>
-                                {reset && (
-                                  <span className="shrink-0 whitespace-nowrap">
-                                    {reset === "即将重置" ? "即将重置" : `${reset}后重置`}
-                                    {exactReset && ` · ${exactReset}`}
-                                  </span>
-                                )}
-                              </span>
-                            </span>
-                          );
-                        })}
-                      </span>
-                    ) : usage?.error ? (
-                      <span className="block truncate text-xs text-red-500 dark:text-red-400">
-                        额度不可用
-                      </span>
-                    ) : account.email ? (
-                      <span className="block truncate text-xs text-gray-500 dark:text-gray-400">
-                        {account.email}
-                      </span>
-                    ) : null}
-                    {account.is_active && stats?.available && (
-                      <span className="mt-2 grid grid-cols-2 gap-1.5">
-                        <span className="rounded-md bg-white px-2 py-1 text-[11px] text-gray-600 shadow-sm dark:bg-gray-950 dark:text-gray-300">
-                          <span className="block font-medium text-gray-900 dark:text-gray-100">
-                            {formatTokens(sumDailyTokens(stats, 1))}
-                          </span>
-                          <span>今日</span>
-                        </span>
-                        <span className="rounded-md bg-white px-2 py-1 text-[11px] text-gray-600 shadow-sm dark:bg-gray-950 dark:text-gray-300">
-                          <span className="block font-medium text-gray-900 dark:text-gray-100">
-                            {formatTokens(sumDailyTokens(stats, 7))}
-                          </span>
-                          <span>近 7 天</span>
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                  {switchingId === account.id && (
-                    <span className="shrink-0 text-xs text-gray-400">...</span>
-                  )}
-                </button>
+                <TrayRow key={account.id} active={account.is_active} label={compactAccountLabel(account)}
+                  title={[account.name, account.email, subInfo?.label, usage?.error,
+                    account.is_active && stats?.available
+                      ? `Token 今日 ${formatTokens(sumDailyTokens(stats, 1))} · 近 7 天 ${formatTokens(sumDailyTokens(stats, 7))}`
+                      : null].filter(Boolean).join("\n")}
+                  busy={switchingId !== null} switching={switchingId === account.id}
+                  onSwitch={() => void handleSwitch(account)}>
+                  {plan && <span className="rounded bg-gray-200 px-1.5 py-0.5 dark:bg-gray-700">{plan}</span>}
+                  {subInfo?.hasValue && <span className={subInfo.toneClass}>{subInfo.shortLabel}</span>}
+                  {windows.length ? windows.map(w => {
+                    const reset = formatResetAt(w.resetAt);
+                    const exact = formatExactResetTime(w.resetAt, w.label === "周额度");
+                    return <QuotaBadge key={w.label} label={w.label === "周额度" ? "周" : "5h"}
+                      pct={Math.max(0, 100 - w.used)}
+                      title={reset ? `${w.label} · ${reset === "即将重置" ? reset : reset + "后重置"} · ${exact}` : w.label} />;
+                  }) : <span className="text-gray-500">{usage?.error ? "额度不可用" : "—"}</span>}
+                </TrayRow>
               );
             })
           )
@@ -1293,9 +1298,8 @@ function TrayMenu() {
             {agAccounts.map((account) => {
               const lowestPct =
                 account.bottleneckPct ?? getBottleneckPct(account.quotas);
-              const tone = lowestPct !== null ? remainingTone(lowestPct) : null;
               const restricted = getRestrictedIndicator(account.status);
-              const displayLabel = account.email || account.name;
+              const displayLabel = compactAccountLabel(account);
               const pools = extractAntigravityPoolSummary(account.quotas);
               const otherHostActive =
                 activeAgTarget === "cli"
@@ -1307,42 +1311,13 @@ function TrayMenu() {
                 pools.claudeGpt5h !== null ? `Claude/GPT 5h:${Math.round(pools.claudeGpt5h)}%` : null,
                 pools.claudeGptWeekly !== null ? `7d:${Math.round(pools.claudeGptWeekly)}%` : null,
               ].filter(Boolean);
-              const rowTitle =
-                account.statusReason ??
-                (quotaTooltipParts.length > 0
-                  ? `${displayLabel} — ${quotaTooltipParts.join(" · ")}`
-                  : displayLabel);
+              const rowTitle = [displayLabel, account.email, account.statusReason, ...quotaTooltipParts]
+                .filter(Boolean).join(" · ");
 
               return (
-                <button
-                  key={account.id}
-                  onClick={() => void handleSwitchAg(account)}
-                  disabled={switchingId !== null}
-                  title={rowTitle}
-                  className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-60 ${
-                    account.isActive
-                      ? "bg-gray-100 dark:bg-gray-800"
-                      : "hover:bg-gray-100 dark:hover:bg-gray-800"
-                  }`}
-                >
-                  <span className="flex h-4 w-4 shrink-0 items-center justify-center">
-                    {account.isActive && (
-                      <svg
-                        className="h-4 w-4 text-emerald-500"
-                        viewBox="0 0 20 20"
-                        fill="currentColor"
-                      >
-                        <path
-                          fillRule="evenodd"
-                          d="M16.7 5.3a1 1 0 010 1.4l-7.5 7.5a1 1 0 01-1.4 0L3.3 9.7a1 1 0 011.4-1.4l3.3 3.3 6.8-6.8a1 1 0 011.4 0z"
-                          clipRule="evenodd"
-                        />
-                      </svg>
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-gray-900 dark:text-gray-100">
-                    {displayLabel}
-                  </span>
+                <TrayRow key={account.id} active={account.isActive} label={displayLabel}
+                  title={rowTitle} busy={switchingId !== null} switching={switchingId === account.id}
+                  onSwitch={() => void handleSwitchAg(account)}>
                   {otherHostActive && (
                     <span
                       className="shrink-0 rounded bg-gray-200/80 px-1 py-0.5 text-[9px] font-semibold text-gray-600 dark:bg-gray-700 dark:text-gray-300"
@@ -1363,33 +1338,12 @@ function TrayMenu() {
                     </span>
                   )}
                   {pools.geminiMin !== null && pools.claudeGptMin !== null ? (
-                    <span className="shrink-0 inline-flex items-center gap-1 font-mono text-[10px] font-semibold tabular-nums">
-                      <span
-                        className={`rounded px-1 py-0.5 ${remainingTone(pools.geminiMin).badge}`}
-                      >
-                        G:{Math.round(pools.geminiMin)}%
-                      </span>
-                      <span
-                        className={`rounded px-1 py-0.5 ${remainingTone(pools.claudeGptMin).badge}`}
-                      >
-                        C:{Math.round(pools.claudeGptMin)}%
-                      </span>
-                    </span>
-                  ) : (
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
-                        tone
-                          ? tone.badge
-                          : "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-                      }`}
-                    >
-                      {lowestPct !== null ? `${Math.round(lowestPct)}%` : "--%"}
-                    </span>
-                  )}
-                  {switchingId === account.id && (
-                    <span className="shrink-0 text-xs text-gray-400">...</span>
-                  )}
-                </button>
+                    <>
+                      <QuotaBadge label="G" pct={pools.geminiMin} />
+                      <QuotaBadge label="C" pct={pools.claudeGptMin} />
+                    </>
+                  ) : lowestPct !== null ? <QuotaBadge label="" pct={lowestPct} /> : "—"}
+                </TrayRow>
               );
             })}
           </div>
@@ -1397,7 +1351,7 @@ function TrayMenu() {
       </div>
 
       {error && (
-        <div className="border-t border-gray-100 px-3 py-2 text-xs text-red-600 dark:border-gray-800 dark:text-red-400">
+        <div className="max-h-16 overflow-auto break-all border-t border-gray-100 px-3 py-2 text-xs text-red-600 dark:border-gray-800 dark:text-red-400">
           {error}
         </div>
       )}
@@ -1432,7 +1386,7 @@ function TrayMenu() {
 
       {/* Footer: One-Click Auto-Switch Toggle + Open Main Window + Quit */}
       <div className="flex items-center gap-1 border-t border-gray-100 p-1.5 dark:border-gray-800">
-        <button
+        {!isExtra(activeTab) && <button
           type="button"
           onClick={() => void handleToggleAutoSwitch()}
           disabled={togglingAutoSwitch}
@@ -1453,10 +1407,10 @@ function TrayMenu() {
         >
           {activeTab === "workbuddy" ? "自动轮换" : "自动切号"}：
           {activeAutoSwitchEnabled ? "开" : "关"}
-        </button>
+        </button>}
         <button
           onClick={() => void invokeBackend("open_main_window")}
-          className="flex-1 truncate rounded-lg px-2 py-1.5 text-left text-xs font-medium transition-colors hover:bg-gray-100 dark:hover:bg-gray-800"
+          className="flex-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-center text-xs font-medium transition-colors hover:bg-gray-100 dark:hover:bg-gray-800"
         >
           打开主窗口
         </button>

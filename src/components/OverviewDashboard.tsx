@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { compactAccountLabel } from "../lib/accountLabel";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AccountWithUsage,
   AntigravityTarget,
@@ -21,7 +22,6 @@ import {
   formatExpiryCountdown,
   formatExpiryDate,
   getExpiringSoonCredits,
-  getWorkBuddyAccountLabel,
   isCliActiveAccount,
   isDesktopActiveAccount,
   isExpiringWithin7Days,
@@ -60,7 +60,7 @@ interface OverviewDashboardProps {
 
 function maskLabel(text: string, masked: boolean): string {
   if (!masked || !text) return text;
-  if (text.length <= 3) return "***";
+  if (text.length <= 4) return "***";
   return `${text.slice(0, 2)}***${text.slice(-2)}`;
 }
 
@@ -120,6 +120,77 @@ function SlimQuotaRow({
   );
 }
 
+// Medium-wide screens use a balanced 3 + 2 layout. Ultra-wide screens fit all five.
+const platformCardClass =
+  "min-w-0 flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900 " +
+  "min-[1460px]:col-span-2 min-[1460px]:nth-[n+4]:col-span-3 min-[2400px]:col-span-1 min-[2400px]:nth-[n+4]:col-span-1";
+
+function TokenChart({ ag, codex, preset }: {
+  ag: LocalTokenUsageReport | null;
+  codex: LocalTokenUsageReport | null;
+  preset: LocalUsagePreset;
+}) {
+  const series = [
+    { label: "Antigravity", color: "bg-indigo-500", report: ag },
+    { label: "Codex", color: "bg-emerald-500", report: codex },
+  ];
+  const end = ag?.rangeEnd ?? codex?.rangeEnd;
+  if (!end || (!ag && !codex)) {
+    return <p className="p-4 text-center text-xs text-gray-500">暂无本机会话数据</p>;
+  }
+  const count = preset === "30d" ? 30 : preset === "7d" ? 7 : 1;
+  const days = Array.from({ length: count }, (_, index) => {
+    const day = new Date(end + "T00:00:00Z");
+    day.setUTCDate(day.getUTCDate() - count + 1 + index);
+    const date = day.toISOString().slice(0, 10);
+    const values = series.map(({ report }) => !report ? null : count === 1
+      ? report.totals.totalTokens
+      : report.daily.find(point => point.date === date)?.totals.totalTokens ?? 0);
+    return { date, values };
+  });
+  const peak = Math.max(0, ...days.flatMap(day => day.values.map(value => value ?? 0)));
+  return (
+    <figure className="min-w-0 px-4 pt-3 text-xs tabular-nums">
+      <figcaption className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1">
+        <strong>{count === 1 ? "今日用量" : "每日用量"}</strong>
+        {series.map(({ label, color, report }) => (
+          <span key={label} className="flex items-center gap-1.5">
+            <span className={`size-2 rounded-sm ${color}`} />{label}
+            <b>{report ? formatTokenCompact(report.totals.totalTokens) : "不可用"}</b>
+          </span>
+        ))}
+      </figcaption>
+      {peak === 0 ? <p className="py-4 text-center text-gray-500">所选时段暂无用量</p> :
+        <div className="flex gap-2">
+          <div className="flex h-28 flex-col justify-between text-right text-[10px] text-gray-500 dark:text-gray-400">
+            <span>{formatTokenCompact(peak)}</span><span>{formatTokenCompact(peak / 2)}</span><span>0</span>
+          </div>
+          <div className="relative flex flex-1">
+            {[0, 56, 112].map(top => <div key={top} style={{ top }} className="absolute inset-x-0 border-t border-gray-100 dark:border-gray-800" />)}
+            {days.map(({ date, values }, i) => {
+              const text = [date, ...series.map(({ label }, j) =>
+                label + " " + (values[j]?.toLocaleString() ?? "不可用"))].join(" · ");
+              return (
+                <div key={date} role="img" aria-label={text} title={text}
+                  className="relative min-w-0 flex-1 hover:bg-gray-100/60 dark:hover:bg-gray-800/60">
+                  <div className="flex h-28 items-end justify-center gap-[4%]">
+                    {series.map(({ label, color }, j) => (
+                      <div key={label} className={`w-[35%] max-w-12 rounded-t-sm ${color}`}
+                        style={{ height: ((values[j] ?? 0) / peak * 100) + "%", minHeight: values[j] ? 1 : 0 }} />
+                    ))}
+                  </div>
+                  <div className="mt-1 h-4 text-center text-[10px] text-gray-500 dark:text-gray-400">
+                    {count < 30 ? date.slice(5) : (i % 5 === 0 || i === 29) ? date.slice(8) : ""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>}
+    </figure>
+  );
+}
+
 export function OverviewDashboard({
   codexAccounts,
   agAccounts,
@@ -152,20 +223,18 @@ export function OverviewDashboard({
   const [codexLocalUsage, setCodexLocalUsage] = useState<LocalTokenUsageReport | null>(null);
   const [loadingLocalUsage, setLoadingLocalUsage] = useState(false);
 
+  const usageRequest = useRef(0);
   const loadLocalUsage = useCallback(async (preset: LocalUsagePreset) => {
+    const request = ++usageRequest.current;
     setLoadingLocalUsage(true);
-    try {
-      const [ag, codex] = await Promise.all([
-        invokeBackend<LocalTokenUsageReport>("get_antigravity_local_token_usage", { preset }),
-        invokeBackend<LocalTokenUsageReport>("get_codex_local_token_usage", { preset }),
-      ]);
-      setAgLocalUsage(ag);
-      setCodexLocalUsage(codex);
-    } catch {
-      // Non-blocking on dashboard
-    } finally {
-      setLoadingLocalUsage(false);
-    }
+    const [ag, codex] = await Promise.allSettled([
+      invokeBackend<LocalTokenUsageReport>("get_antigravity_local_token_usage", { preset }),
+      invokeBackend<LocalTokenUsageReport>("get_codex_local_token_usage", { preset }),
+    ]);
+    if (usageRequest.current !== request) return;
+    setAgLocalUsage(ag.status === "fulfilled" && ag.value?.available ? ag.value : null);
+    setCodexLocalUsage(codex.status === "fulfilled" && codex.value?.available ? codex.value : null);
+    setLoadingLocalUsage(false);
   }, []);
 
   useEffect(() => {
@@ -249,10 +318,10 @@ export function OverviewDashboard({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 min-[980px]:grid-cols-2 min-[1460px]:grid-cols-6 min-[2400px]:grid-cols-5">
       {/* 1. Antigravity Overview Card */}
-      <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-        <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+      <div className={platformCardClass}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
               A
@@ -297,7 +366,7 @@ export function OverviewDashboard({
 
         <div className="grid flex-1 grid-cols-1 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800">
           {/* Active */}
-          <div className="p-3.5">
+          <div className="flex min-w-0 flex-col p-3.5">
             <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
               ◎ 当前账户
             </p>
@@ -311,8 +380,8 @@ export function OverviewDashboard({
                 return (
                   <div className="space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                        {maskLabel(activeAg.email || activeAg.name, masked)}
+                      <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                        {maskLabel(compactAccountLabel(activeAg), masked)}
                       </span>
                       {renderPlanBadge(activeAg.planType)}
                     </div>
@@ -350,7 +419,7 @@ export function OverviewDashboard({
           </div>
 
           {/* Recommended */}
-          <div className="p-3.5">
+          <div className="flex min-w-0 flex-col p-3.5">
             <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
               ✦ 推荐账号
             </p>
@@ -362,11 +431,11 @@ export function OverviewDashboard({
                     recommendedAg.subscriptionExpiresAt
                 );
                 return (
-                  <div className="flex h-full flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                  <div className="flex flex-1 flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                          {maskLabel(recommendedAg.email || recommendedAg.name, masked)}
+                        <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                          {maskLabel(compactAccountLabel(recommendedAg), masked)}
                         </span>
                         {renderPlanBadge(recommendedAg.planType)}
                       </div>
@@ -421,8 +490,8 @@ export function OverviewDashboard({
       </div>
 
       {/* 2. Codex Overview Card */}
-      <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-        <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+      <div className={platformCardClass}>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
               C
@@ -444,7 +513,7 @@ export function OverviewDashboard({
 
         <div className="grid flex-1 grid-cols-1 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800">
           {/* Active Codex */}
-          <div className="p-3.5">
+          <div className="flex min-w-0 flex-col p-3.5">
             <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
               ◎ 当前账户
             </p>
@@ -454,8 +523,8 @@ export function OverviewDashboard({
                 return (
                   <div className="space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                        {maskLabel(activeCodex.name, masked)}
+                      <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                        {maskLabel(compactAccountLabel(activeCodex), masked)}
                       </span>
                       {renderPlanBadge(activeCodex.planType)}
                     </div>
@@ -485,7 +554,7 @@ export function OverviewDashboard({
           </div>
 
           {/* Recommended Codex */}
-          <div className="p-3.5">
+          <div className="flex min-w-0 flex-col p-3.5">
             <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
               ✦ 推荐账号
             </p>
@@ -493,11 +562,11 @@ export function OverviewDashboard({
               (() => {
                 const exp = formatSubscriptionExpiryInfo(recommendedCodex.subscriptionExpiresAt);
                 return (
-                  <div className="flex h-full flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                  <div className="flex flex-1 flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                          {maskLabel(recommendedCodex.name, masked)}
+                        <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                          {maskLabel(compactAccountLabel(recommendedCodex), masked)}
                         </span>
                         {renderPlanBadge(recommendedCodex.planType)}
                       </div>
@@ -545,7 +614,7 @@ export function OverviewDashboard({
       </div>
 
       {/* 3. WorkBuddy Overview Card */}
-      <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
+      <div className={platformCardClass}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
@@ -620,16 +689,16 @@ export function OverviewDashboard({
             const customExp = acc ? subscriptionExpiries[`workbuddy:${acc.id}`] : null;
             const subInfo = customExp ? formatSubscriptionExpiryInfo(customExp) : null;
             return (
-              <div key={title} className="p-3.5">
+              <div key={title} className="flex min-w-0 flex-col p-3.5">
                 <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
                   {title}
                 </p>
                 {acc ? (
-                  <div className="flex h-full flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                  <div className="flex flex-1 flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                          {maskLabel(getWorkBuddyAccountLabel(acc), masked)}
+                        <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                          {maskLabel(compactAccountLabel(acc), masked)}
                         </span>
                         <span className="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium text-gray-700 dark:bg-gray-800 dark:text-gray-200">
                           {wbVariant === "cn" ? "国内版" : "国际版"}
@@ -705,8 +774,8 @@ export function OverviewDashboard({
             .filter((a) => !a.isActive && a.status !== "forbidden" && a.status !== "expired")
             .sort((a, b) => (b.bottleneckPct ?? -1) - (a.bottleneckPct ?? -1))[0] ?? null;
         return (
-          <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-            <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+          <div className={platformCardClass}>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
               <div className="flex items-center gap-2">
                 <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
                   G
@@ -736,16 +805,16 @@ export function OverviewDashboard({
                   ? formatSubscriptionExpiryInfo(subscriptionExpiries[`copilot:${acc.id}`] ?? null)
                   : null;
                 return (
-                  <div key={title} className="p-3.5">
+                  <div key={title} className="flex min-w-0 flex-col p-3.5">
                     <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
                       {title}
                     </p>
                     {acc ? (
-                      <div className="flex h-full flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                      <div className="flex flex-1 flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                              {maskLabel(acc.name || acc.login, masked)}
+                            <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                              {maskLabel(compactAccountLabel(acc), masked)}
                             </span>
                             {acc.planType && (
                               <span className="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium uppercase text-gray-700 dark:bg-gray-800 dark:text-gray-200">
@@ -815,8 +884,8 @@ export function OverviewDashboard({
             .filter((a) => !a.isActive && a.status !== "forbidden" && a.status !== "expired")
             .sort((a, b) => (b.bottleneckPct ?? -1) - (a.bottleneckPct ?? -1))[0] ?? null;
         return (
-          <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
-            <div className="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
+          <div className={platformCardClass}>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
               <div className="flex items-center gap-2">
                 <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
                   C
@@ -846,16 +915,16 @@ export function OverviewDashboard({
                   ? formatSubscriptionExpiryInfo(subscriptionExpiries[`cursor:${acc.id}`] ?? null)
                   : null;
                 return (
-                  <div key={title} className="p-3.5">
+                  <div key={title} className="flex min-w-0 flex-col p-3.5">
                     <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
                       {title}
                     </p>
                     {acc ? (
-                      <div className="flex h-full flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                      <div className="flex flex-1 flex-col justify-between space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate text-xs font-semibold text-gray-900 dark:text-gray-100">
-                              {maskLabel(acc.name, masked)}
+                            <span className="min-w-0 [overflow-wrap:anywhere] text-xs font-semibold text-gray-900 dark:text-gray-100">
+                              {maskLabel(compactAccountLabel(acc), masked)}
                             </span>
                             {acc.membershipType && (
                               <span className="rounded bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium uppercase text-gray-700 dark:bg-gray-800 dark:text-gray-200">
@@ -918,7 +987,7 @@ export function OverviewDashboard({
       })()}
 
       {/* 6. Local Session Token Usage Summary Card (Antigravity + Codex) */}
-      <div className="flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900">
+      <div className="min-w-0 flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900 col-span-full">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 px-4 py-3 dark:border-gray-800">
           <div className="flex items-center gap-2">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gray-900 text-xs font-bold text-white dark:bg-gray-100 dark:text-gray-900">
@@ -962,78 +1031,50 @@ export function OverviewDashboard({
           </div>
         </div>
 
-        <div className="grid flex-1 grid-cols-1 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800">
-          {/* Antigravity local DB summary */}
-          <div className="p-3.5">
-            <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
-              Antigravity（~/.gemini/antigravity）
-            </p>
-            <div className="space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
-              <div className="flex items-baseline justify-between">
-                <span className="text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                  {formatTokenCompact(agLocalUsage?.totals.totalTokens ?? 0)}
-                </span>
-                <span className="text-[10px] text-gray-400">
-                  {agLocalUsage?.sessionCount ?? 0} 会话 · {agLocalUsage?.turnCount ?? 0} 轮
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                <div className="rounded bg-white px-2 py-1 dark:bg-gray-900">
-                  <span className="text-gray-400">Output</span>
-                  <p className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                    {formatTokenCompact(agLocalUsage?.totals.outputTokens ?? 0)}
+        {loadingLocalUsage ? (
+          <p role="status" className="p-6 text-center text-xs text-gray-500">正在读取本机会话…</p>
+        ) : (
+          <>
+            <TokenChart ag={agLocalUsage} codex={codexLocalUsage} preset={tokenPreset} />
+            <div className="grid flex-1 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800">
+              {[
+                { name: "Antigravity", path: "~/.gemini/antigravity", report: agLocalUsage },
+                { name: "Codex", path: "~/.codex/sessions", report: codexLocalUsage },
+              ].map(({ name, path, report }) => (
+                <div key={name} className="min-w-0 p-3.5">
+                  <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                    {name}（{path}）
                   </p>
+                  {!report ? <p className="text-xs text-gray-500">本机数据不可用</p> : (
+                    <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
+                      <div className="flex flex-wrap items-baseline justify-between gap-1">
+                        <span className="text-lg font-bold tabular-nums">{formatTokenCompact(report.totals.totalTokens)}</span>
+                        <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                          {report.sessionCount} 会话 · {report.turnCount} 轮
+                        </span>
+                      </div>
+                      <dl className="mt-2 grid grid-cols-2 gap-2 text-xs lg:grid-cols-4">
+                        {([
+                          ["输入", report.totals.inputTokens],
+                          ["输出", report.totals.outputTokens],
+                          ["缓存读取", report.totals.cacheReadTokens],
+                          ["推理", report.totals.thinkingTokens],
+                        ] as const).map(([label, value]) => (
+                          <div key={label}>
+                            <dt className="text-gray-500 dark:text-gray-400">{label}</dt>
+                            <dd title={value.toLocaleString()} className="mt-1 font-semibold tabular-nums">
+                              {formatTokenCompact(value)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
                 </div>
-                <div className="rounded bg-white px-2 py-1 dark:bg-gray-900">
-                  <span className="text-gray-400">Thinking</span>
-                  <p className="font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                    {formatTokenCompact(agLocalUsage?.totals.thinkingTokens ?? 0)}
-                  </p>
-                </div>
-              </div>
-              <p className="truncate text-[10px] text-gray-500 dark:text-gray-400">
-                Input {formatTokenCompact(agLocalUsage?.totals.inputTokens ?? 0)} · Cache{" "}
-                {formatTokenCompact(agLocalUsage?.totals.cacheReadTokens ?? 0)}
-              </p>
+              ))}
             </div>
-          </div>
-
-          {/* Codex local JSONL summary */}
-          <div className="p-3.5">
-            <p className="mb-2 text-[11px] font-medium text-gray-500 dark:text-gray-400">
-              Codex（~/.codex/sessions）
-            </p>
-            <div className="space-y-2 rounded-xl border border-gray-100 bg-gray-50/70 p-3 dark:border-gray-800 dark:bg-gray-950/40">
-              <div className="flex items-baseline justify-between">
-                <span className="text-lg font-bold tabular-nums text-gray-900 dark:text-gray-100">
-                  {formatTokenCompact(codexLocalUsage?.totals.totalTokens ?? 0)}
-                </span>
-                <span className="text-[10px] text-gray-400">
-                  {codexLocalUsage?.sessionCount ?? 0} 会话 · {codexLocalUsage?.turnCount ?? 0} 轮
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                <div className="rounded bg-white px-2 py-1 dark:bg-gray-900">
-                  <span className="text-gray-400">Output</span>
-                  <p className="font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
-                    {formatTokenCompact(codexLocalUsage?.totals.outputTokens ?? 0)}
-                  </p>
-                </div>
-                <div className="rounded bg-white px-2 py-1 dark:bg-gray-900">
-                  <span className="text-gray-400">缓存读</span>
-                  <p className="font-semibold tabular-nums text-gray-700 dark:text-gray-200">
-                    {formatTokenCompact(codexLocalUsage?.totals.cacheReadTokens ?? 0)}
-                  </p>
-                </div>
-              </div>
-              <p className="truncate text-[10px] text-gray-500 dark:text-gray-400">
-                Input {formatTokenCompact(codexLocalUsage?.totals.inputTokens ?? 0)} · Reasoning{" "}
-                {formatTokenCompact(codexLocalUsage?.totals.thinkingTokens ?? 0)}
-              </p>
-            </div>
-          </div>
-        </div>
-
+          </>
+        )}
         <div className="grid grid-cols-2 gap-2 border-t border-gray-100 p-2.5 dark:border-gray-800">
           <button
             type="button"

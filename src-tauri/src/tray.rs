@@ -37,8 +37,8 @@ const SWITCH_ACCOUNT_BLOCKED_EVENT: &str = "switch-account-blocked";
 const ACCOUNT_ITEM_PREFIX: &str = "account:";
 const OPEN_ITEM_ID: &str = "open";
 const QUIT_ITEM_ID: &str = "quit";
-const TRAY_WIDTH: f64 = 336.0;
-const TRAY_HEIGHT: f64 = 436.0;
+const TRAY_WIDTH: f64 = 496.0;
+const TRAY_HEIGHT: f64 = 460.0;
 const ACCOUNT_METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, serde::Serialize)]
@@ -51,8 +51,6 @@ struct SwitchAccountBlockedPayload {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(not(target_os = "linux"))]
     create_tray_window(app)?;
-
-    let menu = build_menu(app, &load_accounts().unwrap_or_default())?;
 
     #[cfg(target_os = "linux")]
     let icon = app
@@ -68,9 +66,15 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(icon)
-        .tooltip("Agent Switcher")
-        .menu(&menu)
-        .on_menu_event(handle_menu_event);
+        .tooltip("Agent Switcher");
+
+    // Only Linux needs a native tray menu.
+    let builder = if cfg!(target_os = "linux") {
+        let menu = build_menu(app, &load_accounts().unwrap_or_default())?;
+        builder.menu(&menu).on_menu_event(handle_menu_event)
+    } else {
+        builder
+    };
 
     #[cfg(target_os = "macos")]
     let builder = builder.icon_as_template(true);
@@ -247,7 +251,8 @@ fn create_tray_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, TRAY_WINDOW, WebviewUrl::App("tray.html".into()))
         .title("Agent Switcher")
         .inner_size(TRAY_WIDTH, TRAY_HEIGHT)
-        .resizable(false)
+        .min_inner_size(336.0, 300.0)
+        .resizable(true)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -271,7 +276,7 @@ fn create_tray_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn handle_tray_icon_event<R: Runtime>(tray: &tauri::tray::TrayIcon<R>, event: TrayIconEvent) {
     if let TrayIconEvent::Click {
-        button: MouseButton::Left,
+        button: MouseButton::Left | MouseButton::Right,
         button_state: MouseButtonState::Up,
         position,
         ..
@@ -307,20 +312,33 @@ fn position_near_cursor<R: Runtime>(
     let width = size.map(|s| s.width as f64).unwrap_or(TRAY_WIDTH);
     let height = size.map(|s| s.height as f64).unwrap_or(TRAY_HEIGHT);
 
-    let x = (cursor.x - width / 2.0).max(0.0);
-    // macOS menu bar sits at the top, so drop the popup below the icon.
-    // Other platforms keep the tray at the bottom, so float it above the cursor.
-    let y = if cfg!(target_os = "macos") {
+    let mut x = cursor.x - width / 2.0;
+    let mut y = if cfg!(target_os = "macos") {
         cursor.y + 4.0
     } else {
-        (cursor.y - height - 4.0).max(0.0)
+        cursor.y - height - 4.0
     };
-
+    // Work areas use physical pixels and may have negative origins.
+    if let Ok(Some(monitor)) = window.monitor_from_point(cursor.x, cursor.y) {
+        let area = monitor.work_area();
+        let left = f64::from(area.position.x);
+        let top = f64::from(area.position.y);
+        let w = f64::from(area.size.width);
+        let h = f64::from(area.size.height);
+        if width > w || height > h {
+            let _ = window.set_size(tauri::PhysicalSize::new(
+                width.min(w) as u32,
+                height.min(h) as u32,
+            ));
+        }
+        x = x.clamp(left, (left + w - width).max(left));
+        y = y.clamp(top, (top + h - height).max(top));
+    }
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
 // ============================================================================
-// Native menu (the only tray interaction on Linux; right-click on macOS/Windows)
+// Native tray menu for Linux
 // ============================================================================
 
 fn build_menu<R: Runtime>(app: &AppHandle<R>, store: &AccountsStore) -> tauri::Result<Menu<R>> {
@@ -450,12 +468,18 @@ fn refresh_menu_on_main_thread<R: Runtime>(app: &AppHandle<R>) {
                 store.active_account_id.as_deref(),
                 settings.tray_display_mode,
             );
-            let menu = build_menu(app, &store).map_err(|error| error.to_string())?;
+            let menu = if cfg!(target_os = "linux") {
+                Some(build_menu(app, &store).map_err(|error| error.to_string())?)
+            } else {
+                None
+            };
             Ok((menu, title, settings.tray_display_mode))
         }) {
         Ok((menu, title, mode)) => {
-            if let Err(error) = tray.set_menu(Some(menu)) {
-                eprintln!("Failed to refresh tray menu: {error}");
+            if let Some(menu) = menu {
+                if let Err(error) = tray.set_menu(Some(menu)) {
+                    eprintln!("Failed to refresh tray menu: {error}");
+                }
             }
             refresh_tray_display(&tray, mode, title.as_deref());
         }
