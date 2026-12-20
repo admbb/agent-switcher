@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.7";
+const SERVICE_VERSION = "2.3.8";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "refresh_account", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -192,6 +192,28 @@ function sanitizeTelemetryAccount(acc) {
         ? acc.updatedAt
         : nowSec(),
   };
+}
+
+function sanitizeTokenUsage(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const result = {};
+  for (const name of ["codex", "antigravity"]) {
+    const report = raw[name];
+    if (!report || typeof report !== "object") continue;
+    const daily = Array.isArray(report.daily) ? report.daily.slice(-31).flatMap(point => {
+      if (!point || typeof point.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(point.date)) return [];
+      const totals = {};
+      for (const key of ["inputTokens", "outputTokens", "thinkingTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"]) {
+        const value = point.totals?.[key];
+        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return [];
+        totals[key] = value;
+      }
+      return [{ date: point.date, totals }];
+    }) : [];
+    result[name] = { available: report.available === true, daily,
+      generatedAt: Number.isFinite(report.generatedAt) ? report.generatedAt : null };
+  }
+  return result;
 }
 
 function normalizeProviderSnapshot(providerKey, raw, deviceName) {
@@ -798,6 +820,7 @@ export function createSyncServer(options = {}) {
             remoteControl: typeof d.remoteControl === "boolean" && now - (d.remoteControlUpdatedAt || 0) <= 90 ? d.remoteControl : null,
             providers: Array.isArray(d.providers) ? d.providers : [],
             activeAccounts: d.activeAccounts || {},
+            tokenUsage: d.tokenUsage || null,
           }));
           devices.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 
@@ -920,6 +943,9 @@ export function createSyncServer(options = {}) {
             lastSeenAt: ts,
             providers: Object.keys(providersIn).filter((k) => SUPPORTED_PROVIDERS.includes(k)),
           };
+          if (parsed.tokenUsage && typeof parsed.tokenUsage === "object") {
+            telemetry.devices[deviceId].tokenUsage = sanitizeTokenUsage(parsed.tokenUsage);
+          }
 
           for (const key of SUPPORTED_PROVIDERS) {
             if (providersIn[key] && typeof providersIn[key] === "object") {

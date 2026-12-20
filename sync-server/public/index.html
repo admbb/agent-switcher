@@ -227,6 +227,15 @@
 
       <!-- Tab 1: Overview -->
       <section id="tab-overview">
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head"><div class="card-title">账号用量汇总</div><span class="muted">按设备查看当前账号</span></div>
+          <label class="muted" for="usageDevice">查看设备</label>
+          <select id="usageDevice" style="margin-left:8px"></select>
+          <div id="usageSummary" class="grid provider-grid" style="margin-top:12px"></div>
+          <div class="card-head" style="margin-top:18px"><div class="card-title">本机会话 Token 用量</div>
+            <select id="tokenPeriod" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select></div>
+          <div id="tokenSummary"></div>
+        </div>
         <div class="card" style="margin-bottom:14px"><div class="card-title">Codex 自动协调</div><div class="muted" id="quotaCoord" style="margin-top:6px">正在读取协调状态…</div></div>
         <div class="card" style="margin-bottom:14px;">
           <div class="row" style="justify-content:space-between;">
@@ -330,6 +339,7 @@
       token: localStorage.getItem(TOKEN_KEY) || "",
       activeTab: "overview",
       selectedDevice: "",
+      usageDevice: "",
       summary: null,
       telemetry: null,
       devicesData: null,
@@ -491,7 +501,80 @@
       });
     }
 
+    function renderUsageSummary() {
+      const select = document.getElementById("usageDevice");
+      const devices = state.devicesData?.devices || [];
+      if (!devices.some(d => d.deviceId === state.usageDevice)) {
+        state.usageDevice = devices.find(d => d.online)?.deviceId || devices[0]?.deviceId || "";
+      }
+      select.innerHTML = devices.length
+        ? devices.map(d => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)}${d.online ? "" : "（离线）"}</option>`).join("")
+        : '<option value="">暂无设备</option>';
+      select.value = state.usageDevice;
+      select.onchange = () => { state.usageDevice = select.value; renderUsageSummary(); };
+      const device = devices.find(d => d.deviceId === state.usageDevice);
+      document.getElementById("usageSummary").innerHTML = PROVIDERS.map(({ key, name }) => {
+        const reported = device?.activeAccounts?.[key];
+        const active = reported?.accounts || [];
+        const allAccounts = state.telemetry?.providers?.[key]?.accounts || [];
+        const rows = active.map(identity => {
+          const account = allAccounts.find(a => a.id === identity.id);
+          const quotas = account?.quotas || [];
+          const bars = quotas.map(q => {
+            const known = typeof q.remainingPct === "number" && Number.isFinite(q.remainingPct);
+            const pct = known ? Math.max(0, Math.min(100, q.remainingPct)) : null;
+            return `<div class="bar-wrap"><div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${known ? esc(pct) + "%" : "未知"}</span></div>
+              ${known ? `<div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${pct}%"></div></div>` : ""}
+              <div class="muted" style="font-size:10px">${esc(resetTime(q.resetAt))}</div></div>`;
+          }).join("");
+          const credit = key === "workbuddy" && account
+            ? account.unlimited ? "可用积分：不限量" : typeof account.availableCredits === "number"
+              ? "可用积分：" + account.availableCredits : ""
+            : "";
+          const updated = account?.updatedAt ? "额度更新于 " + relTime(account.updatedAt) : "额度时间未知";
+          return `<div class="acc-item"><div class="acc-name">${esc(identity.name || identity.email || identity.id)}</div>
+            ${account?.planType ? `<span class="badge">${esc(account.planType)}</span>` : ""}
+            ${account?.subscriptionExpiresAt ? `<span class="badge">到期 ${esc(account.subscriptionExpiresAt.slice(0,10))}</span>` : ""}
+            ${credit ? `<div class="muted">${esc(credit)}</div>` : ""}
+            ${bars || (credit ? "" : '<div class="muted">暂无额度数据</div>')}
+            <div class="muted">${esc(updated)}${account?.status === "cached" || account?.status === "error" ? " · 缓存或采集异常" : ""}</div></div>`;
+        }).join("");
+        const empty = !device ? "暂无设备" : !reported ? "该设备尚未上报当前账号" : "该设备未上报激活账号";
+        const stamp = reported?.updatedAt ? "账号状态上报于 " + relTime(reported.updatedAt) : "";
+        return `<div class="acc-item"><div class="card-title">${esc(name)}</div><div class="muted">${esc(stamp)}</div>
+          ${rows || `<div class="muted" style="padding:12px 0">${esc(empty)}</div>`}</div>`;
+      }).join("");
+      renderTokenSummary(device);
+    }
+
+    function renderTokenSummary(device) {
+      const select = document.getElementById("tokenPeriod");
+      select.onchange = () => renderTokenSummary(device);
+      const days = Number(select.value);
+      const date = new Date();
+      const dates = Array.from({length: days}, (_, index) => {
+        const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() - days + index + 1);
+        return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+      });
+      const values = dates.map(day => ["antigravity", "codex"].map(name =>
+        device?.tokenUsage?.[name]?.daily?.find(point => point.date === day)?.totals?.totalTokens || 0));
+      const max = Math.max(1, ...values.flat());
+      const compact = n => Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(n);
+      const reports = device?.tokenUsage;
+      document.getElementById("tokenSummary").innerHTML = reports
+        ? `<div class="row muted">${["antigravity", "codex"].map((name,i) =>
+          `<span>${name === "codex" ? "Codex" : "Antigravity"}：${reports[name]?.available ? esc(compact(values.reduce((s,v) => s+v[i],0))) : "不可用"}</span>`).join("")}</div>
+          <div style="display:flex;align-items:end;height:110px;gap:3px;margin-top:12px" aria-label="每日 Token 用量图">
+          ${values.map((v,i) => `<div title="${esc(dates[i])} · Antigravity ${esc(v[0])} · Codex ${esc(v[1])}" style="display:flex;align-items:end;justify-content:center;gap:2px;flex:1;height:100%">
+          <div style="width:35%;max-width:18px;height:${v[0]/max*100}%;background:#6366f1"></div>
+          <div style="width:35%;max-width:18px;height:${v[1]/max*100}%;background:#10b981"></div></div>`).join("")}</div>
+          <div class="muted" style="display:flex;justify-content:space-between"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>
+          <div class="muted">紫色 Antigravity · 绿色 Codex · 各设备分别统计，不跨设备相加</div>`
+        : '<div class="muted">该设备尚未上报本机会话用量，请升级客户端并启用状态上报。</div>';
+    }
+
     function renderProviders() {
+      renderUsageSummary();
       const grid = document.getElementById("providersGrid");
       const provs = (state.telemetry && state.telemetry.providers) || {};
       grid.innerHTML = PROVIDERS.map(({ key, name }) => {
@@ -522,9 +605,11 @@
                   );
                   const quotas = Array.isArray(acc.quotas) ? acc.quotas : [];
                   const bars = quotas
-                    .slice(0, 3)
                     .map((q) => {
-                      const pct = Math.max(0, Math.min(100, Math.round(q.remainingPct ?? 0)));
+                      if (typeof q.remainingPct !== "number" || !Number.isFinite(q.remainingPct)) {
+                        return `<div class="bar-wrap"><div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>未知</span></div></div>`;
+                      }
+                      const pct = Math.max(0, Math.min(100, Math.round(q.remainingPct)));
                       return `<div class="bar-wrap">
                         <div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${pct}%</span></div>
                         <div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${Math.max(pct, pct > 0 ? 2 : 0)}%"></div></div>

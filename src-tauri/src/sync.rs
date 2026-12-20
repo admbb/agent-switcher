@@ -1808,6 +1808,30 @@ pub async fn report_all_telemetry(state: Option<&UnifiedAppState>) -> Result<Val
     providers.insert("copilot".to_string(), copilot::build_copilot_telemetry_snapshot());
     providers.insert("cursor".to_string(), cursor::build_cursor_telemetry_snapshot());
 
+    // Local session scans can be expensive. Share a five-minute snapshot across reports.
+    static TOKEN_USAGE: std::sync::LazyLock<tokio::sync::Mutex<Option<(std::time::Instant, Value)>>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(None));
+    let token_usage = {
+        let mut cached = TOKEN_USAGE.lock().await;
+        if cached.as_ref().is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(300)) {
+            let snapshot = tauri::async_runtime::spawn_blocking(|| {
+                let mut reports = serde_json::Map::new();
+                for (name, report) in [
+                    ("antigravity", crate::local_token_usage::scan_antigravity_local_usage("30d")),
+                    ("codex", crate::local_token_usage::scan_codex_local_usage("30d")),
+                ] {
+                    reports.insert(name.to_string(), json!({
+                        "available": report.available,
+                        "daily": report.daily,
+                        "generatedAt": report.generated_at,
+                    }));
+                }
+                Value::Object(reports)
+            }).await.map_err(|e| anyhow::anyhow!("本机会话统计失败: {e}"))?;
+            *cached = Some((std::time::Instant::now(), snapshot));
+        }
+        cached.as_ref().map(|(_, value)| value.clone()).unwrap_or(Value::Null)
+    };
     let client = build_http_client()?;
     let resp = client
         .post(format!("{base}/api/v1/telemetry/report"))
@@ -1816,6 +1840,7 @@ pub async fn report_all_telemetry(state: Option<&UnifiedAppState>) -> Result<Val
             "deviceId": cfg.device_name,
             "deviceName": cfg.device_name,
             "providers": Value::Object(providers),
+            "tokenUsage": token_usage,
         }))
         .send()
         .await

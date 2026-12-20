@@ -39,6 +39,32 @@ function makeEnvelope(label) {
   };
 }
 
+test("token usage is stored per device and excludes session details", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const totals = { inputTokens: 10, outputTokens: 2, thinkingTokens: 1, cacheReadTokens: 4, cacheWriteTokens: 0, totalTokens: 17 };
+  try {
+    for (const [deviceId, count] of [["one", 17], ["two", 25]]) {
+      const response = await fetch(ctx.baseUrl + "/api/v1/telemetry/report", {
+        method: "POST", headers, body: JSON.stringify({ deviceId, providers: {}, tokenUsage: {
+          codex: { available: true, sessions: [{ title: "private" }], daily: [
+            { date: "2026-12-20", totals: { ...totals, totalTokens: count }, workspace: "private" },
+            { date: "invalid", totals },
+          ] },
+        } }),
+      });
+      assert.equal(response.status, 200);
+    }
+    const devices = (await (await fetch(ctx.baseUrl + "/api/v1/coord/devices", { headers })).json()).devices;
+    assert.equal(devices.find(d => d.deviceId === "one").tokenUsage.codex.daily[0].totals.totalTokens, 17);
+    assert.equal(devices.find(d => d.deviceId === "two").tokenUsage.codex.daily[0].totals.totalTokens, 25);
+    assert.equal(devices[0].tokenUsage.codex.daily.length, 1);
+    assert.ok(!JSON.stringify(devices).includes("private"));
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("workbuddy task claims serialize per account and retain uncertain outcomes", async () => {
   const ctx = await startTestServer();
   const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
