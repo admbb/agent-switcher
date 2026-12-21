@@ -33,6 +33,7 @@ export interface WorkBuddyDesktopStatus {
 }
 
 export interface CodeBuddyCliStatus {
+  authMode?: string;
   installed?: boolean;
   helperInstalled?: boolean;
   helperUpToDate?: boolean;

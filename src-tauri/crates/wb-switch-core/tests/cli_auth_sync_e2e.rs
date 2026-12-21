@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use wb_switch_core::modules::codebuddy_cli;
-use wb_switch_core::modules::config::HOME_ENV_VAR;
+use wb_switch_core::modules::config::{HOME_ENV_VAR, STORE_DIR_NAME};
 
 struct Sandbox {
     root: PathBuf,
@@ -29,7 +29,7 @@ impl Sandbox {
     fn new(tag: &str) -> Self {
         let root = std::env::temp_dir().join(format!("wb-switch-e2e-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for dir in [".wb-switch", ".codebuddy", ".codebuddy-rotate"] {
+        for dir in [STORE_DIR_NAME, ".codebuddy", ".codebuddy-rotate"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
         Self { root }
@@ -49,7 +49,7 @@ impl Sandbox {
 
     /// 把账号库的 mtime 设为距今 `seconds_ago` 秒。
     fn age_accounts(&self, seconds_ago: u64) {
-        let path = self.root.join(".wb-switch/accounts.json");
+        let path = self.root.join(STORE_DIR_NAME).join("accounts.json");
         let target = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago);
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.set_modified(target).unwrap();
@@ -70,7 +70,11 @@ static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `sync_windows_env_for_account` 会检测它们并直接拒绝写入（理由：它们会覆盖
 /// `settings.json`）。在 CodeBuddy CLI 自己的进程里跑测试时 `CODEBUDDY_AUTH_TOKEN`
 /// 天然存在，不清掉就会得到与被测逻辑无关的假失败——测的不是修复，而是当前 shell。
-const CLEARED_ENV_VARS: [&str; 2] = ["CODEBUDDY_AUTH_TOKEN", "CODEBUDDY_INTERNET_ENVIRONMENT"];
+const CLEARED_ENV_VARS: [&str; 3] = [
+    "CODEBUDDY_AUTH_TOKEN",
+    "CODEBUDDY_INTERNET_ENVIRONMENT",
+    "CODEBUDDY_API_KEY_DISABLED",
+];
 
 fn with_sandbox_home<T>(sandbox: &Sandbox, f: impl FnOnce() -> T) -> T {
     let _guard = ENV_LOCK
@@ -118,7 +122,7 @@ const STATE_POINTS_TO_A: &str = r#"{"active": 0, "activeAccountId": "acct-a"}"#;
 #[cfg(windows)]
 fn freshly_refreshed_store_reports_sync_in_progress_not_pending() {
     let sandbox = Sandbox::new("fresh");
-    sandbox.write(".wb-switch/accounts.json", ACCOUNTS_A_AND_B);
+    sandbox.write(&format!("{STORE_DIR_NAME}/accounts.json"), ACCOUNTS_A_AND_B);
     sandbox.write(".codebuddy-rotate/state.json", STATE_POINTS_TO_A);
     // settings 里放一个账号库中不存在的旧 token —— 复现保活刷新的中间态。
     sandbox.write(
@@ -145,7 +149,7 @@ fn freshly_refreshed_store_reports_sync_in_progress_not_pending() {
 #[cfg(windows)]
 fn long_stale_store_still_reports_sync_pending() {
     let sandbox = Sandbox::new("stale");
-    sandbox.write(".wb-switch/accounts.json", ACCOUNTS_A_AND_B);
+    sandbox.write(&format!("{STORE_DIR_NAME}/accounts.json"), ACCOUNTS_A_AND_B);
     sandbox.write(".codebuddy-rotate/state.json", STATE_POINTS_TO_A);
     sandbox.write(
         ".codebuddy/settings.json",
@@ -172,7 +176,7 @@ fn long_stale_store_still_reports_sync_pending() {
 #[cfg(windows)]
 fn consistent_token_reports_no_sync_state() {
     let sandbox = Sandbox::new("consistent");
-    sandbox.write(".wb-switch/accounts.json", ACCOUNTS_A_AND_B);
+    sandbox.write(&format!("{STORE_DIR_NAME}/accounts.json"), ACCOUNTS_A_AND_B);
     sandbox.write(".codebuddy-rotate/state.json", STATE_POINTS_TO_A);
     sandbox.write(
         ".codebuddy/settings.json",
@@ -209,7 +213,7 @@ fn consistent_token_reports_no_sync_state() {
 fn orphaned_settings_token_is_healed_by_sync() {
     let sandbox = Sandbox::new("orphan-heal");
     sandbox.write(
-        ".wb-switch/accounts.json",
+        &format!("{STORE_DIR_NAME}/accounts.json"),
         r#"[
   {"id": "acct-a", "access_token": "NEW_TOKEN_A", "refresh_token": "rt-a", "variant": "cn"},
   {"id": "acct-b", "access_token": "TOKEN_B", "refresh_token": "rt-b", "variant": "cn"}
@@ -250,7 +254,7 @@ fn orphaned_settings_token_is_healed_by_sync() {
 fn sync_must_not_clobber_another_accounts_token() {
     let sandbox = Sandbox::new("no-clobber");
     sandbox.write(
-        ".wb-switch/accounts.json",
+        &format!("{STORE_DIR_NAME}/accounts.json"),
         r#"[
   {"id": "acct-a", "access_token": "NEW_TOKEN_A", "refresh_token": "rt-a", "variant": "cn"},
   {"id": "acct-b", "access_token": "TOKEN_B", "refresh_token": "rt-b", "variant": "cn"}
@@ -284,4 +288,66 @@ fn sync_must_not_clobber_another_accounts_token() {
         "Bearer TOKEN_B",
         "用户手选的账号 token 被覆盖了"
     );
+}
+
+#[test]
+#[cfg(windows)]
+fn keepalive_preserves_native_login_after_removing_override() {
+    let sandbox = Sandbox::new("native");
+    sandbox.write(&format!("{STORE_DIR_NAME}/accounts.json"), ACCOUNTS_A_AND_B);
+    sandbox.write(".codebuddy-rotate/state.json", STATE_POINTS_TO_A);
+    sandbox.write(".codebuddy/settings.json", r#"{"env":{"KEEP":"yes"}}"#);
+    with_sandbox_home(&sandbox, || {
+        let status = codebuddy_cli::status();
+        assert_eq!(status["authMode"], "unmanaged");
+        assert_eq!(status["configured"], false);
+        codebuddy_cli::sync_windows_env_for_account(
+            &serde_json::json!({"id":"acct-a","access_token":"TOKEN_A_REAL","variant":"cn"}),
+            Some("OLD_TOKEN_A"),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        sandbox.read(".codebuddy/settings.json"),
+        serde_json::json!({"env":{"KEEP":"yes"}})
+    );
+}
+
+#[test]
+fn disabled_custom_auth_prevents_background_takeover() {
+    let sandbox = Sandbox::new("disabled");
+    sandbox.write(&format!("{STORE_DIR_NAME}/accounts.json"), ACCOUNTS_A_AND_B);
+    sandbox.write(".codebuddy-rotate/state.json", STATE_POINTS_TO_A);
+    let path = ".codebuddy/settings.json";
+    sandbox.write(
+        path,
+        r#"{"env":{"CODEBUDDY_API_KEY_DISABLED":"1","CODEBUDDY_AUTH_TOKEN":"TOKEN_A_REAL"}}"#,
+    );
+    let before = sandbox.read(path);
+    with_sandbox_home(&sandbox, || {
+        let status = codebuddy_cli::status();
+        assert_eq!(status["configured"], false);
+        assert!(status["activeAccountId"].is_null());
+        assert!(codebuddy_cli::install_helper().is_err());
+        assert_eq!(sandbox.read(path), before);
+    });
+}
+
+#[test]
+fn stale_refresh_reuses_rotated_credentials_without_rewriting_store() {
+    let sandbox = Sandbox::new("rotated");
+    let path = format!("{STORE_DIR_NAME}/accounts.json");
+    sandbox.write(&path, ACCOUNTS_A_AND_B);
+    let before = sandbox.read(&path);
+    with_sandbox_home(&sandbox, || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let stale = serde_json::json!({"id":"acct-a","access_token":"expired"});
+        let account = runtime.block_on(wb_switch_core::modules::refresh::refresh_account_token(
+            stale,
+        ));
+        assert_eq!(account["access_token"], "TOKEN_A_REAL");
+        assert_eq!(sandbox.read(&path), before);
+    });
 }

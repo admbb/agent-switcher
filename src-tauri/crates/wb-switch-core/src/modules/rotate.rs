@@ -250,6 +250,11 @@ pub async fn run_rotate_cycle() -> Value {
         return json!({"status": "disabled"});
     }
 
+    let initial = codebuddy_cli::status();
+    if !managed_cli(&initial) {
+        return json!({"status":"skipped","reason":"CLI 未托管，保留现有登录"});
+    }
+
     let cooldown_minutes = cfg
         .get("cooldown_minutes")
         .and_then(|v| v.as_i64())
@@ -281,6 +286,9 @@ pub async fn run_rotate_cycle() -> Value {
 
     // 当前 CLI 账号
     let cli_status = codebuddy_cli::status();
+    if !managed_cli(&cli_status) || initial["activeAccountId"] != cli_status["activeAccountId"] {
+        return json!({"status":"skipped","reason":"CLI 登录已变更"});
+    }
     let current_id = cli_status
         .get("activeAccountId")
         .and_then(|v| v.as_str())
@@ -379,7 +387,18 @@ pub async fn run_rotate_cycle() -> Value {
                 "name": target_name,
                 "variant": target_variant.as_str(),
             });
-            match codebuddy_cli::switch_active_account(&target_id) {
+            let result = codebuddy_cli::prepare_cli_switch(&target_id)
+                .await
+                .and_then(|_| {
+                    let latest = codebuddy_cli::status();
+                    if !managed_cli(&latest)
+                        || latest["activeAccountId"] != initial["activeAccountId"]
+                    {
+                        return Err("CLI 登录已变更，取消自动切换".into());
+                    }
+                    codebuddy_cli::switch_active_account(&target_id)
+                });
+            match result {
                 Ok(res) => {
                     LAST_SWITCH_AT.store(now, Ordering::SeqCst);
                     log["action"] = json!("switched");
@@ -420,8 +439,22 @@ pub fn rotate_logs() -> Vec<Value> {
     logs
 }
 
+fn managed_cli(status: &Value) -> bool {
+    status["configured"] == true && (!cfg!(windows) || status["activeAccountId"].is_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rotation_requires_managed_cli() {
+        assert!(!super::managed_cli(
+            &serde_json::json!({"configured":false,"activeAccountId":"old"})
+        ));
+        assert!(super::managed_cli(
+            &serde_json::json!({"configured":true,"activeAccountId":"active"})
+        ));
+    }
+
     use super::*;
 
     const GAP: i64 = 24 * 3_600_000; // 防抖动差异阈值

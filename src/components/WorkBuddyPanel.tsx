@@ -274,7 +274,11 @@ export function WorkBuddyPanel({
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
-              CLI：{snapshot.cliStatus?.activeAccountName || "未指定账号"}
+              CLI：{snapshot.cliStatus?.authMode === "unmanaged"
+                ? "未托管 · 遇到 401 请在 CodeBuddy 中执行 /login"
+                : snapshot.cliStatus?.authMode === "process-env"
+                  ? "环境变量覆盖登录"
+                  : snapshot.cliStatus?.activeAccountName || "未指定账号"}
             </span>
           )}
         </div>

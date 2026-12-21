@@ -37,8 +37,30 @@ fn refresh_headers(account: &Value, refresh_token: &str) -> HashMap<String, Stri
 
 /// 刷新单账号 token（POST /v2/plugin/auth/token/refresh），成功则落盘并返回新账号。
 ///
-/// 刷新失败（refresh token 失效等）时给账号标记 needs_relogin，避免无限重试。
+// 同一账号库以整文件写入，串行刷新，避免并发消费旧 refresh token。
+static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn credentials_changed(before: &Value, after: &Value) -> bool {
+    ["access_token", "refresh_token", "refreshedAt"]
+        .iter()
+        .any(|key| before.get(*key) != after.get(*key))
+}
+
+fn transient_failure(code: i64) -> bool {
+    matches!(code, -1 | 408 | 425 | 429 | 500..=599)
+}
+
 pub async fn refresh_account_token(mut account: Value) -> Value {
+    let _guard = REFRESH_LOCK.lock().await;
+    let id = crate::modules::account::account_id_or_derive(&account);
+    let stored = crate::modules::account::find_account(&id);
+    let was_stored = stored.is_some();
+    if let Some(latest) = stored {
+        if credentials_changed(&account, &latest) {
+            return latest;
+        }
+        account = latest;
+    }
     let previous_access_token = account
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -60,6 +82,19 @@ pub async fn refresh_account_token(mut account: Value) -> Value {
     let url = refresh_url(&account);
     let resp = http_request(&url, "POST", Some(json!({})), Some(&headers)).await;
     let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    if let Some(latest) = crate::modules::account::find_account(&id) {
+        if credentials_changed(&account, &latest) {
+            return latest;
+        }
+        account = latest;
+    } else if was_stored {
+        account["refresh_error"] = json!("账号已移除，取消刷新");
+        return account;
+    }
+    if transient_failure(code) {
+        account["refresh_error"] = json!(format!("刷新暂时失败 (code={code})，请稍后重试"));
+        return account;
+    }
     if code != 0 && code != 200 {
         account["needs_relogin"] = json!(true);
         account["needs_relogin_reason"] = json!(format!(
@@ -79,10 +114,8 @@ pub async fn refresh_account_token(mut account: Value) -> Value {
         .and_then(|v| v.as_str())
         .or_else(|| data.get("access_token").and_then(|v| v.as_str()))
         .map(|s| s.to_string());
-    let Some(new_at) = new_at else {
-        account["needs_relogin"] = json!(true);
-        account["needs_relogin_reason"] = json!("刷新响应缺少 accessToken");
-        let _ = upsert_account(&account);
+    let Some(new_at) = new_at.filter(|s| !s.trim().is_empty()) else {
+        account["refresh_error"] = json!("刷新响应缺少 accessToken，请稍后重试");
         return account;
     };
 
@@ -91,6 +124,7 @@ pub async fn refresh_account_token(mut account: Value) -> Value {
         .get("refreshToken")
         .and_then(|v| v.as_str())
         .or_else(|| data.get("refresh_token").and_then(|v| v.as_str()))
+        .filter(|s| !s.trim().is_empty())
     {
         account["refresh_token"] = json!(new_rt);
     }
@@ -132,7 +166,11 @@ pub async fn refresh_account_token(mut account: Value) -> Value {
     let map = account.as_object_mut().unwrap();
     map.remove("needs_relogin");
     map.remove("needs_relogin_reason");
-    let _ = upsert_account(&account);
+    map.remove("refresh_error");
+    if upsert_account(&account).is_err() {
+        account["refresh_error"] = json!("保存刷新结果失败，请检查账号库");
+        return account;
+    }
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
     // 同步失败不阻断 WorkBuddy 保活；状态接口会根据 settings 与账号库是否
     // 一致显示“待同步”，避免把认证配置错误混入账号数据。
@@ -151,7 +189,7 @@ pub async fn ensure_fresh_token(mut account: Value, cfg: &Value) -> Value {
         .get("lazy_refresh_hours")
         .and_then(|v| v.as_i64())
         .unwrap_or(24);
-    let exp = account.get("expiresAt").and_then(|v| v.as_i64());
+    let exp = norm_ts(account.get("expiresAt"));
     let stale = match exp {
         Some(e) => now_ms() >= e || e - now_ms() < lazy_h * 3600 * 1000,
         None => true,
@@ -211,12 +249,13 @@ pub async fn run_keepalive_cycle() -> Value {
             continue;
         }
         let fresh = refresh_account_token(acc).await;
-        let failed = fresh.get("needs_relogin").and_then(|v| v.as_bool()) == Some(true);
+        let failed = fresh.get("refresh_error").is_some()
+            || fresh.get("needs_relogin").and_then(|v| v.as_bool()) == Some(true);
         results.push(json!({
             "email": crate::modules::account::account_display_name(&fresh),
             "status": if failed { "failed" } else { "ok" },
             "error": if failed {
-                fresh.get("needs_relogin_reason").and_then(|v| v.as_str()).map(|s| s.to_string())
+                fresh.get("refresh_error").or_else(|| fresh.get("needs_relogin_reason")).and_then(|v| v.as_str()).map(|s| s.to_string())
             } else {
                 None
             },
@@ -228,6 +267,23 @@ pub async fn run_keepalive_cycle() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retryable_failures_and_rotated_credentials() {
+        for code in [-1, 408, 429, 502, 503] {
+            assert!(transient_failure(code));
+        }
+        assert!(!transient_failure(401));
+        let old = json!({"access_token":"a","refresh_token":"b"});
+        assert!(credentials_changed(
+            &old,
+            &json!({"access_token":"a","refresh_token":"c"})
+        ));
+        assert!(!credentials_changed(
+            &old,
+            &json!({"access_token":"a","refresh_token":"b","note":"updated"})
+        ));
+    }
 
     #[test]
     fn refresh_url_follows_account_variant() {

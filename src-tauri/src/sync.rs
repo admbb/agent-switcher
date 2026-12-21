@@ -2022,9 +2022,17 @@ async fn execute_remote_command<R: Runtime>(
                 }
                 "workbuddy" => {
                     let acc_id = account_id.to_string();
-                    let target_str = target.to_string();
+                    let is_cli = matches!(
+                        target.trim().to_ascii_lowercase().as_str(),
+                        "cli" | "codebuddy_cli"
+                    );
+                    if is_cli {
+                        wb_switch_core::modules::codebuddy_cli::prepare_cli_switch(&acc_id)
+                            .await
+                            .map_err(|e| anyhow!(e))?;
+                    }
                     tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
-                        if target_str.eq_ignore_ascii_case("cli") {
+                        if is_cli {
                             wb_switch_core::modules::codebuddy_cli::switch_active_account(&acc_id)
                                 .map(|_| ())
                         } else {

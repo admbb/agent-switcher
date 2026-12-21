@@ -186,7 +186,17 @@ fn process_internet_environment() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+fn custom_auth_disabled(settings: &Value) -> bool {
+    const KEY: &str = "CODEBUDDY_API_KEY_DISABLED";
+    std::env::var(KEY).is_ok_and(|v| v.trim() == "1")
+        || settings["env"][KEY] == "1"
+        || settings["env"][KEY] == 1
+}
+
 fn ensure_no_process_env_override() -> Result<(), String> {
+    if custom_auth_disabled(&read_json_file(&settings_path()).unwrap_or_default()) {
+        return Err("CODEBUDDY_API_KEY_DISABLED=1，已保留 CLI 原生登录，请使用 /login".into());
+    }
     if process_env_token_present() {
         return Err(auth_config_error(
             "环境阶段",
@@ -1008,6 +1018,14 @@ fn account_token(account: &Value) -> Result<&str, String> {
 }
 
 fn settings_account_token(account: &Value) -> Result<&str, String> {
+    if account.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+        return Err("WorkBuddy 授权失效，请重新登录该账号".into());
+    }
+    if crate::modules::config::norm_ts(account.get("expiresAt"))
+        .is_some_and(|ts| ts <= crate::modules::config::now_ms())
+    {
+        return Err("CodeBuddy 访问令牌已过期，请刷新后再切换".into());
+    }
     let token = clean_bearer_token(account_token(account)?);
     if token.is_empty() {
         return Err(auth_config_error(
@@ -1197,14 +1215,37 @@ fn classify_sync_state(
     (pending, in_progress)
 }
 
+/// Windows 在关闭 CLI 前检查目标账号，提前五分钟刷新。
+pub async fn prepare_cli_switch(id: &str) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    ensure_no_process_env_override()?;
+    let mut acc = account::find_account(id).ok_or("账号不存在")?;
+    if crate::modules::config::norm_ts(acc.get("expiresAt"))
+        .is_none_or(|ts| ts <= crate::modules::config::now_ms() + 300_000)
+        && acc
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        acc = crate::modules::refresh::refresh_account_token(acc).await;
+        if let Some(error) = acc.get("refresh_error").and_then(Value::as_str) {
+            return Err(error.to_string());
+        }
+    }
+    settings_account_token(&acc).map(|_| ())
+}
+
 /// 返回脱敏的 CLI 轮换状态，不返回 token 或 helper 内容。
 pub fn status() -> Value {
     let accounts = account::load_accounts();
     let state = load_state();
     let settings = read_json_file(&settings_path()).unwrap_or_else(|| json!({}));
-    let env_token = settings_env_token(&settings);
+    let disabled = cfg!(windows) && custom_auth_disabled(&settings);
+    let env_token = settings_env_token(&settings).filter(|_| !disabled);
     let env_configured = env_token.is_some();
-    let environment_override = cfg!(windows) && process_env_token_present();
+    let environment_override = cfg!(windows) && !disabled && process_env_token_present();
     let active = if cfg!(windows) {
         env_token.and_then(|token| account_index_by_token(&accounts, token))
     } else {
@@ -1230,9 +1271,20 @@ pub fn status() -> Value {
         expected_active.is_some(),
         account_store_written_within(ACCOUNTS_SYNC_GRACE_MS),
     );
+    let mode = if disabled {
+        "unmanaged"
+    } else if environment_override {
+        "process-env"
+    } else if cfg!(windows) && env_configured {
+        "settings-env"
+    } else if helper_is_configured() {
+        "api-key-helper"
+    } else {
+        "unmanaged"
+    };
     json!({
         "configured": configured,
-        "authMode": if cfg!(windows) { "settings-env" } else { "api-key-helper" },
+        "authMode": mode,
         "environmentOverride": environment_override,
         "helperCurrent": if cfg!(windows) { env_configured } else { helper_is_current() },
         "migrationRequired": migration_required,
@@ -1948,6 +2000,22 @@ mod tests {
             Some((1, "a2".to_string()))
         );
         assert_eq!(account_index_by_token(&accounts, "UNKNOWN"), None);
+    }
+
+    #[test]
+    fn cli_blocks_invalid_credentials_before_switching() {
+        for expiry in [json!(1600000000), json!("1600000000000")] {
+            assert!(
+                settings_account_token(&json!({"access_token":"test","expiresAt":expiry})).is_err()
+            );
+        }
+        assert!(
+            settings_account_token(&json!({"access_token":"test","needs_relogin":true})).is_err()
+        );
+        assert!(
+            settings_account_token(&json!({"access_token":"test","expiresAt":"4102444800"}))
+                .is_ok()
+        );
     }
 
     #[test]

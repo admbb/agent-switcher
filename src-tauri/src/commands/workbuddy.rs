@@ -249,6 +249,7 @@ pub async fn wb_switch_account(
 
     let result = match normalized_target.as_str() {
         "cli" | "codebuddy_cli" => {
+            codebuddy_cli::prepare_cli_switch(&account_id).await?;
             tauri::async_runtime::spawn_blocking(move || {
                 codebuddy_cli::switch_active_account(&account_id)
             })
@@ -530,6 +531,9 @@ pub async fn wb_get_credit_statistics(refresh: Option<bool>) -> Value {
 pub async fn wb_refresh_token(app: tauri::AppHandle, account_id: String) -> Result<Value, String> {
     let acc = account::find_account(&account_id).ok_or_else(|| "账号不存在".to_string())?;
     let fresh = refresh::refresh_account_token(acc).await;
+    if let Some(error) = fresh.get("refresh_error").and_then(Value::as_str) {
+        return Err(error.to_string());
+    }
     emit_workbuddy_updated(&app);
     Ok(account::account_meta(&fresh))
 }
