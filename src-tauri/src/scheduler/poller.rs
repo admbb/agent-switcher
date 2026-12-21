@@ -50,7 +50,7 @@ fn detect_usage_limit_in_json(value: &serde_json::Value) -> Option<&'static str>
             if text.contains("usage_limit_exceeded") {
                 return Some("usage_limit_exceeded");
             }
-            if text.contains("You've hit your usage limit.") {
+            if text.contains("You've hit your usage limit.") || text.contains("You’ve hit your usage limit.") {
                 return Some("You've hit your usage limit.");
             }
         }
@@ -77,7 +77,7 @@ pub fn detect_codex_usage_limit_in_log(chunk: &str) -> Option<&'static str> {
         if line.contains("usage_limit_exceeded") {
             return Some("usage_limit_exceeded");
         }
-        if line.contains("You've hit your usage limit.") {
+        if line.contains("You've hit your usage limit.") || line.contains("You’ve hit your usage limit.") {
             return Some("You've hit your usage limit.");
         }
     }
@@ -96,7 +96,8 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
     if let Some(pending) = pending {
         let current = accounts.iter().find(|a| a.is_active).map(|a| a.id.clone());
         let target_exists = accounts.iter().any(|a| a.id == pending.target_account_id);
-        if current != pending.from_account_id || !target_exists {
+        let auto_disabled = pending.auto_triggered && !config.enabled;
+        if current != pending.from_account_id || !target_exists || auto_disabled {
             state.pending_switches.write().await.remove(&kind);
         } else if !provider.is_client_busy().await? {
             let _ = provider.fetch_quota(&pending.target_account_id).await;
@@ -114,7 +115,15 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
                 return Ok(());
             }
             let mut safe = config.clone(); safe.mode = AutoSwitchMode::SafeIdle;
-            execute_auto_switch(app, state, kind, &pending.target_account_id, &safe, &pending.reason).await?;
+            execute_auto_switch(
+                app,
+                state,
+                kind,
+                &pending.target_account_id,
+                &safe,
+                &pending.reason,
+                pending.auto_triggered,
+            ).await?;
             return Ok(());
         } else {
             pending_busy = true;
@@ -165,7 +174,10 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
             let cooldown = config.cooldown_mins.saturating_mul(60).min(i64::MAX as u64) as i64;
             let cooling = state.provider_last_switch_at.read().await.get(&kind)
                 .is_some_and(|last| now.saturating_sub(*last) < cooldown);
-            if !cooling && evaluate_switch_trigger(active, &config, now, passive) {
+            let hard_trigger = is_hard_switch_trigger(active, passive);
+            let passive_limit_hit = kind == ProviderKind::Codex
+                && passive.is_some_and(|s| detect_codex_usage_limit_in_log(s).is_some());
+            if (!cooling || hard_trigger) && evaluate_switch_trigger(active, &config, now, passive) {
                 let mut refreshed = std::collections::HashSet::new();
                 for a in accounts.iter().filter(|a| !a.is_active) {
                     if provider.fetch_quota(&a.id).await.is_ok() { refreshed.insert(a.id.clone()); }
@@ -173,10 +185,41 @@ async fn cycle<R: tauri::Runtime>(app: &tauri::AppHandle<R>, state: &UnifiedAppS
                 let mut fresh = provider.list_accounts().await?;
                 fresh.retain(|a| a.id == active.id || refreshed.contains(&a.id));
                 let last = state.last_switch_at.read().await;
-                let target = select_best_candidate(&fresh, &active.id, &config, now, &last).map(|a| a.id.clone());
+                let target = select_best_candidate_with_options(
+                    &fresh,
+                    &active.id,
+                    &config,
+                    now,
+                    &last,
+                    passive_limit_hit,
+                )
+                .map(|a| a.id.clone());
                 drop(last);
+                let reason = passive.unwrap_or(match active.status {
+                    AccountStatus::Expired => "当前账号授权已过期",
+                    AccountStatus::Forbidden => "当前账号已被限制",
+                    AccountStatus::RateLimited => "当前账号已触达额度上限",
+                    _ => "当前账号剩余额度低于阈值",
+                });
                 if let Some(target) = target {
-                    execute_auto_switch(app, state, kind, &target, &config, passive.unwrap_or("Active account quota is low")).await?;
+                    execute_auto_switch(app, state, kind, &target, &config, reason, true).await?;
+                } else {
+                    state
+                        .record_auto_switch_event(
+                            app,
+                            AutoSwitchEvent {
+                                provider: kind,
+                                from_account_id: Some(active.id.clone()),
+                                from_account_label: Some(active.name.clone()),
+                                to_account_id: None,
+                                to_account_label: None,
+                                reason: reason.to_string(),
+                                outcome: AutoSwitchOutcome::NoCandidate,
+                                message: "未找到可用的健康备用账号（均已耗尽、冷却中或采集失败）".into(),
+                                created_at: now,
+                            },
+                        )
+                        .await;
                 }
             }
         }
@@ -200,21 +243,26 @@ pub fn spawn_scheduler<R: tauri::Runtime>(app: tauri::AppHandle<R>, state: Arc<U
     }
     for kind in [ProviderKind::Codex, ProviderKind::Antigravity] {
         let (app, state) = (app.clone(), state.clone());
+        let wakeup = state.wakeup_notify(kind);
         tauri::async_runtime::spawn(async move {
             let mut count = 0u64;
             loop {
                 let start = Instant::now();
                 if let Err(e) = cycle(&app, &state, kind, count % 5 == 0, None).await { eprintln!("[Scheduler] {}: {e}", kind.as_str()); }
                 count = count.wrapping_add(1);
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    if start.elapsed().as_secs() >= state.config(kind).await.poll_interval_secs.max(15) { break; }
+                let interval = state.config(kind).await.poll_interval_secs.max(15);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(interval)) => {}
+                    _ = wakeup.notified() => {
+                        let _ = start.elapsed();
+                    }
                 }
             }
         });
     }
     tauri::async_runtime::spawn(async move {
         while let Some(reason) = rx.recv().await {
+            while rx.try_recv().is_ok() {}
             if let Err(e) = cycle(&app, &state, ProviderKind::Codex, false, Some(reason)).await { eprintln!("[LogWatcher] {e}"); }
         }
     });
@@ -283,7 +331,10 @@ mod tests {
     #[test]
     fn detects_usage_limit_code() { assert_eq!(detect_codex_usage_limit_in_log("error usage_limit_exceeded"), Some("usage_limit_exceeded")); }
     #[test]
-    fn detects_usage_limit_message() { assert!(detect_codex_usage_limit_in_log("You've hit your usage limit.").is_some()); }
+    fn detects_usage_limit_message() {
+        assert!(detect_codex_usage_limit_in_log("You've hit your usage limit.").is_some());
+        assert!(detect_codex_usage_limit_in_log("You’ve hit your usage limit.").is_some());
+    }
     #[test]
     fn detects_jsonl_event() { assert!(detect_codex_usage_limit_in_log(r#"{"type":"error","error":{"code":"usage_limit_exceeded"}}"#).is_some()); }
     #[test]

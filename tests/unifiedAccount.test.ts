@@ -265,6 +265,8 @@ test("AutoSwitchConfig defaults, normalization, and applySyncedPayload merge per
     pollIntervalSecs: 2,
     mode: "force_restart",
     preferWarmedUp: false,
+    strategy: "custom_priority",
+    priorityOrder: [" acc-1 ", "", "acc-2", "acc-1"],
   });
   assert.deepEqual(normalized, {
     enabled: true,
@@ -273,7 +275,15 @@ test("AutoSwitchConfig defaults, normalization, and applySyncedPayload merge per
     pollIntervalSecs: 10,
     mode: "force_restart",
     preferWarmedUp: false,
+    strategy: "custom_priority",
+    priorityOrder: ["acc-1", "acc-2"],
   });
+
+  const invalidStrategy = normalizeAutoSwitchConfig({
+    strategy: "unknown_strategy" as unknown as "highest_quota",
+  });
+  assert.equal(invalidStrategy.strategy, "highest_quota");
+  assert.deepEqual(invalidStrategy.priorityOrder, []);
 
   // Update only antigravity via partial StateSyncedPayload; codex stays untouched.
   const firstMerge = applySyncedPayload(initial, {

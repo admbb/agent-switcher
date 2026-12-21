@@ -156,6 +156,100 @@
     .control-badge.enabled { background: var(--green-bg); color: var(--green-fg); }
     .control-badge.disabled { background: var(--amber-bg); color: var(--amber-fg); }
     .device-chip.selected .control-badge { background: var(--primary-fg); color: var(--primary); }
+    .token-summary-box {
+      border: 1px solid rgba(99, 102, 241, 0.28);
+      background: linear-gradient(90deg, rgba(99, 102, 241, 0.06), var(--bg), rgba(16, 185, 129, 0.06));
+      border-radius: 12px;
+      padding: 12px;
+      margin-top: 12px;
+    }
+    .token-share-bar {
+      display: flex;
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: var(--border);
+      margin-top: 8px;
+    }
+    .token-breakdown {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+      font-size: 12px;
+    }
+    .token-breakdown dt { color: var(--sub); font-size: 11px; }
+    .token-breakdown dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .token-agent-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .token-chart-wrap {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: stretch;
+    }
+    .token-yaxis {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      height: 112px;
+      font-size: 10px;
+      color: var(--sub);
+      text-align: right;
+      min-width: 36px;
+      font-variant-numeric: tabular-nums;
+    }
+    .token-plot {
+      position: relative;
+      flex: 1;
+      display: flex;
+      align-items: flex-end;
+      height: 112px;
+      gap: 3px;
+    }
+    .token-gridline {
+      position: absolute;
+      left: 0;
+      right: 0;
+      border-top: 1px solid var(--border);
+      pointer-events: none;
+    }
+    .token-bar-col {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      flex: 1;
+      height: 100%;
+      gap: 2px;
+      min-width: 0;
+    }
+    .token-bar-stack {
+      display: flex;
+      flex-direction: column-reverse;
+      width: 70%;
+      max-width: 36px;
+      border-radius: 3px 3px 0 0;
+      overflow: hidden;
+    }
+    .token-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .token-mode-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
   </style>
 </head>
 <body>
@@ -340,6 +434,7 @@
       activeTab: "overview",
       selectedDevice: "",
       usageDevice: "",
+      tokenView: "stacked",
       summary: null,
       telemetry: null,
       devicesData: null,
@@ -550,27 +645,163 @@
     function renderTokenSummary(device) {
       const select = document.getElementById("tokenPeriod");
       select.onchange = () => renderTokenSummary(device);
+      const container = document.getElementById("tokenSummary");
+      const reports = device?.tokenUsage;
+      if (!reports) {
+        container.innerHTML = '<div class="muted">该设备尚未上报本机会话用量，请升级客户端并启用状态上报。</div>';
+        return;
+      }
+
+      const agents = [
+        { key: "antigravity", label: "Antigravity", color: "#6366f1" },
+        { key: "codex", label: "Codex", color: "#10b981" },
+      ];
+      const bucketKeys = ["inputTokens", "outputTokens", "thinkingTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"];
+      const emptyTotals = () => Object.fromEntries(bucketKeys.map(k => [k, 0]));
+      const addTotals = (dst, src) => {
+        for (const k of bucketKeys) dst[k] += Number.isFinite(src?.[k]) ? src[k] : 0;
+      };
+
       const days = Number(select.value);
       const date = new Date();
       const dates = Array.from({length: days}, (_, index) => {
         const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() - days + index + 1);
         return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
       });
-      const values = dates.map(day => ["antigravity", "codex"].map(name =>
-        device?.tokenUsage?.[name]?.daily?.find(point => point.date === day)?.totals?.totalTokens || 0));
-      const max = Math.max(1, ...values.flat());
+
+      const perAgent = agents.map(agent => {
+        const report = reports[agent.key];
+        const available = report?.available === true;
+        const totals = emptyTotals();
+        const dailyValues = dates.map(day => {
+          if (!available) return 0;
+          const point = report.daily?.find(item => item.date === day);
+          if (!point?.totals) return 0;
+          addTotals(totals, point.totals);
+          return Number.isFinite(point.totals.totalTokens) ? point.totals.totalTokens : 0;
+        });
+        return { ...agent, available, totals, dailyValues };
+      });
+
+      const availableAgents = perAgent.filter(a => a.available);
+      const missingAgents = perAgent.filter(a => !a.available);
       const compact = n => Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(n);
-      const reports = device?.tokenUsage;
-      document.getElementById("tokenSummary").innerHTML = reports
-        ? `<div class="row muted">${["antigravity", "codex"].map((name,i) =>
-          `<span>${name === "codex" ? "Codex" : "Antigravity"}：${reports[name]?.available ? esc(compact(values.reduce((s,v) => s+v[i],0))) : "不可用"}</span>`).join("")}</div>
-          <div style="display:flex;align-items:end;height:110px;gap:3px;margin-top:12px" aria-label="每日 Token 用量图">
-          ${values.map((v,i) => `<div title="${esc(dates[i])} · Antigravity ${esc(v[0])} · Codex ${esc(v[1])}" style="display:flex;align-items:end;justify-content:center;gap:2px;flex:1;height:100%">
-          <div style="width:35%;max-width:18px;height:${v[0]/max*100}%;background:#6366f1"></div>
-          <div style="width:35%;max-width:18px;height:${v[1]/max*100}%;background:#10b981"></div></div>`).join("")}</div>
-          <div class="muted" style="display:flex;justify-content:space-between"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>
-          <div class="muted">紫色 Antigravity · 绿色 Codex · 各设备分别统计，不跨设备相加</div>`
-        : '<div class="muted">该设备尚未上报本机会话用量，请升级客户端并启用状态上报。</div>';
+
+      if (availableAgents.length === 0) {
+        container.innerHTML = '<div class="muted">该设备本机会话数据不可用（Antigravity、Codex 均不可用）。</div>';
+        return;
+      }
+
+      const combined = emptyTotals();
+      for (const a of availableAgents) addTotals(combined, a.totals);
+      const inclusionText = missingAgents.length === 0
+        ? availableAgents.map(a => a.label).join(" + ")
+        : "仅含 " + availableAgents.map(a => a.label).join(" + ") + " · " + missingAgents.map(a => a.label).join("、") + " 不可用";
+
+      const stacked = state.tokenView !== "grouped";
+      const dayRows = dates.map((day, i) => {
+        const vals = perAgent.map(a => a.available ? a.dailyValues[i] : 0);
+        const total = vals.reduce((s, v) => s + v, 0);
+        return { day, vals, total };
+      });
+      const peak = Math.max(0, ...dayRows.map(row => stacked ? row.total : Math.max(...row.vals)));
+
+      const shareMarkup = combined.totalTokens > 0
+        ? `<div class="token-share-bar">${availableAgents.map(a => {
+            const pct = (a.totals.totalTokens / combined.totalTokens) * 100;
+            return `<div style="width:${pct}%;background:${a.color};height:100%" title="${esc(a.label)}：${esc(a.totals.totalTokens.toLocaleString())} (${pct.toFixed(1)}%)"></div>`;
+          }).join("")}</div>`
+        : "";
+
+      const shareLabels = availableAgents.map(a => {
+        const pct = combined.totalTokens > 0 ? (a.totals.totalTokens / combined.totalTokens) * 100 : 0;
+        return `<span style="display:inline-flex;align-items:center;gap:4px"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} ${pct.toFixed(1)}%</span>`;
+      }).join("");
+
+      const legendHtml = `<div class="row" style="justify-content:space-between;gap:10px">
+        <div class="row" style="gap:12px;font-size:12px;font-variant-numeric:tabular-nums">
+          <span class="badge" style="color:var(--text);font-weight:700" title="${esc(combined.totalTokens.toLocaleString())}">合计 ${esc(compact(combined.totalTokens))}</span>
+          ${perAgent.map(a => `<span style="display:inline-flex;align-items:center;gap:5px;color:var(--sub)"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} <b style="color:var(--text)" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</b></span>`).join("")}
+        </div>
+        <div class="row" style="gap:4px">
+          <button type="button" class="btn sm token-mode-btn ${stacked ? "active" : ""}" data-token-view="stacked">堆叠汇总</button>
+          <button type="button" class="btn sm token-mode-btn ${!stacked ? "active" : ""}" data-token-view="grouped">分项对比</button>
+        </div>
+      </div>`;
+
+      const chartHtml = peak === 0
+        ? '<div class="muted" style="padding:18px 0;text-align:center">所选时段暂无用量</div>'
+        : `<div class="token-chart-wrap" aria-label="每日 Token 用量图">
+            <div class="token-yaxis"><span>${esc(compact(peak))}</span><span>${esc(compact(peak / 2))}</span><span>0</span></div>
+            <div class="token-plot">
+              <div class="token-gridline" style="top:0"></div>
+              <div class="token-gridline" style="top:56px"></div>
+              <div class="token-gridline" style="top:111px"></div>
+              ${dayRows.map(({ day, vals, total }) => {
+                const title = [
+                  day,
+                  "合计 " + total.toLocaleString(),
+                  ...perAgent.map((a, idx) => a.label + " " + (a.available ? vals[idx].toLocaleString() : "不可用")),
+                ].join(" · ");
+                if (stacked) {
+                  const hPct = (total / peak) * 100;
+                  const segments = perAgent.map((a, idx) => {
+                    const v = vals[idx];
+                    if (!a.available || v <= 0 || total <= 0) return "";
+                    return `<div style="width:100%;height:${(v / total) * 100}%;background:${a.color}"></div>`;
+                  }).join("");
+                  return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}"><div class="token-bar-stack" style="height:${hPct}%;min-height:${total > 0 ? 1 : 0}px">${segments}</div></div>`;
+                }
+                return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}">${perAgent.map((a, idx) => {
+                  const v = vals[idx];
+                  return `<div style="width:35%;max-width:18px;height:${(v / peak) * 100}%;min-height:${v > 0 ? 1 : 0}px;background:${a.color};border-radius:2px 2px 0 0"></div>`;
+                }).join("")}</div>`;
+              }).join("")}
+            </div>
+          </div>
+          <div class="muted" style="display:flex;justify-content:space-between;margin-left:44px;font-size:11px;margin-top:3px"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>`;
+
+      const combinedCardHtml = `<div class="token-summary-box">
+        <div class="row" style="justify-content:space-between;align-items:baseline">
+          <div class="row" style="gap:8px">
+            <strong style="font-size:13px">合计（汇总）</strong>
+            <span class="badge">${esc(inclusionText)}</span>
+          </div>
+          <div class="row" style="gap:10px;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums">${shareLabels}</div>
+        </div>
+        <div style="font-size:22px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums" title="${esc(combined.totalTokens.toLocaleString())}">${esc(compact(combined.totalTokens))}</div>
+        ${shareMarkup}
+        <dl class="token-breakdown">
+          <div><dt>输入</dt><dd title="${esc(combined.inputTokens.toLocaleString())}">${esc(compact(combined.inputTokens))}</dd></div>
+          <div><dt>输出</dt><dd title="${esc(combined.outputTokens.toLocaleString())}">${esc(compact(combined.outputTokens))}</dd></div>
+          <div><dt>缓存读取</dt><dd title="${esc(combined.cacheReadTokens.toLocaleString())}">${esc(compact(combined.cacheReadTokens))}</dd></div>
+          <div><dt>缓存写入</dt><dd title="${esc(combined.cacheWriteTokens.toLocaleString())}">${esc(compact(combined.cacheWriteTokens))}</dd></div>
+          <div><dt>推理</dt><dd title="${esc(combined.thinkingTokens.toLocaleString())}">${esc(compact(combined.thinkingTokens))}</dd></div>
+        </dl>
+      </div>`;
+
+      const perAgentHtml = `<div class="token-agent-grid">${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
+        <div class="row" style="justify-content:space-between">
+          <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}</span>
+          <strong style="font-size:15px;font-variant-numeric:tabular-nums" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</strong>
+        </div>
+        ${a.available ? `<dl class="token-breakdown">
+          <div><dt>输入</dt><dd title="${esc(a.totals.inputTokens.toLocaleString())}">${esc(compact(a.totals.inputTokens))}</dd></div>
+          <div><dt>输出</dt><dd title="${esc(a.totals.outputTokens.toLocaleString())}">${esc(compact(a.totals.outputTokens))}</dd></div>
+          <div><dt>缓存读取</dt><dd title="${esc(a.totals.cacheReadTokens.toLocaleString())}">${esc(compact(a.totals.cacheReadTokens))}</dd></div>
+          <div><dt>推理</dt><dd title="${esc(a.totals.thinkingTokens.toLocaleString())}">${esc(compact(a.totals.thinkingTokens))}</dd></div>
+        </dl>` : '<div class="muted" style="margin-top:8px">本机数据不可用</div>'}
+      </div>`).join("")}</div>`;
+
+      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml +
+        '<div class="muted" style="margin-top:8px">紫色 Antigravity · 绿色 Codex · 各设备分别统计，不跨设备相加</div>';
+
+      container.querySelectorAll("[data-token-view]").forEach((btn) => {
+        btn.onclick = () => {
+          state.tokenView = btn.getAttribute("data-token-view") || "stacked";
+          renderTokenSummary(device);
+        };
+      });
     }
 
     function renderProviders() {

@@ -47,6 +47,12 @@ export interface UnifiedAccount {
 
 export type AutoSwitchMode = "safe_idle" | "force_restart";
 
+export type AutoSwitchStrategy =
+  | "highest_quota"
+  | "soonest_reset"
+  | "least_recently_used"
+  | "custom_priority";
+
 export interface AutoSwitchConfig {
   enabled: boolean;
   thresholdPct: number;
@@ -54,6 +60,8 @@ export interface AutoSwitchConfig {
   pollIntervalSecs: number;
   mode: AutoSwitchMode;
   preferWarmedUp: boolean;
+  strategy: AutoSwitchStrategy;
+  priorityOrder: string[];
 }
 
 export interface PendingSwitch {
@@ -63,6 +71,21 @@ export interface PendingSwitch {
   targetAccountId: string;
   targetAccountLabel: string;
   reason: string;
+  createdAt: number;
+  autoTriggered?: boolean;
+}
+
+export type AutoSwitchOutcome = "switched" | "pending" | "no_candidate" | "failed";
+
+export interface AutoSwitchEvent {
+  provider: ProviderKind;
+  fromAccountId: string | null;
+  fromAccountLabel: string | null;
+  toAccountId: string | null;
+  toAccountLabel: string | null;
+  reason: string;
+  outcome: AutoSwitchOutcome;
+  message: string;
   createdAt: number;
 }
 
@@ -89,6 +112,7 @@ export interface ProviderSyncedSnapshot {
   activeAccountId: string | null;
   autoSwitchConfig: AutoSwitchConfig;
   pendingSwitch: PendingSwitch | null;
+  autoSwitchEvents?: AutoSwitchEvent[];
   bottleneckPct: number | null;
 }
 
@@ -101,6 +125,7 @@ export interface StateSyncedPayload {
 }
 
 export const STATE_SYNCED_EVENT = "state-synced";
+export const AUTO_SWITCH_EVENT = "auto-switch-event";
 
 export const DEFAULT_AUTO_SWITCH_CONFIG: AutoSwitchConfig = {
   enabled: false,
@@ -109,4 +134,6 @@ export const DEFAULT_AUTO_SWITCH_CONFIG: AutoSwitchConfig = {
   pollIntervalSecs: 60,
   mode: "safe_idle",
   preferWarmedUp: true,
+  strategy: "highest_quota",
+  priorityOrder: [],
 };

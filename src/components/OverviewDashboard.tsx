@@ -30,6 +30,10 @@ import {
 } from "../lib/workbuddy";
 import { formatSubscriptionExpiryInfo } from "./SubscriptionExpiryBadge";
 import { formatTokenCompact } from "./LocalTokenUsagePanel";
+import {
+  combineLocalTokenUsage,
+  formatCombinedInclusionLabel,
+} from "../lib/localTokenUsageSummary";
 
 interface OverviewDashboardProps {
   codexAccounts: AccountWithUsage[];
@@ -123,17 +127,19 @@ function SlimQuotaRow({
 const platformCardClass =
   "min-w-0 flex flex-col rounded-2xl border border-gray-200 bg-white shadow-sm dark:border-gray-800 dark:bg-gray-900";
 
-function TokenChart({ ag, codex, preset }: {
+function TokenChart({ ag, codex, preset, mode }: {
   ag: LocalTokenUsageReport | null;
   codex: LocalTokenUsageReport | null;
   preset: LocalUsagePreset;
+  mode: "stacked" | "grouped";
 }) {
   const series = [
-    { label: "Antigravity", color: "bg-indigo-500", report: ag },
-    { label: "Codex", color: "bg-emerald-500", report: codex },
+    { id: "antigravity", label: "Antigravity", color: "bg-indigo-500", report: ag },
+    { id: "codex", label: "Codex", color: "bg-emerald-500", report: codex },
   ];
+  const combined = combineLocalTokenUsage(series);
   const end = ag?.rangeEnd ?? codex?.rangeEnd;
-  if (!end || (!ag && !codex)) {
+  if (!end || !combined.hasData) {
     return <p className="p-4 text-center text-xs text-gray-500">暂无本机会话数据</p>;
   }
   const count = preset === "30d" ? 30 : preset === "7d" ? 7 : 1;
@@ -144,17 +150,25 @@ function TokenChart({ ag, codex, preset }: {
     const values = series.map(({ report }) => !report ? null : count === 1
       ? report.totals.totalTokens
       : report.daily.find(point => point.date === date)?.totals.totalTokens ?? 0);
-    return { date, values };
+    const total = values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+    return { date, values, total };
   });
-  const peak = Math.max(0, ...days.flatMap(day => day.values.map(value => value ?? 0)));
+  const peak = Math.max(
+    0,
+    ...days.map(day => mode === "stacked" ? day.total : Math.max(0, ...day.values.map(value => value ?? 0)))
+  );
   return (
     <figure className="min-w-0 px-4 pt-3 text-xs tabular-nums">
       <figcaption className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1">
         <strong>{count === 1 ? "今日用量" : "每日用量"}</strong>
+        <span className="flex items-center gap-1.5 rounded-md bg-gray-100 px-2 py-0.5 font-semibold text-gray-900 dark:bg-gray-800 dark:text-gray-100">
+          合计
+          <b title={combined.totals.totalTokens.toLocaleString()}>{formatTokenCompact(combined.totals.totalTokens)}</b>
+        </span>
         {series.map(({ label, color, report }) => (
           <span key={label} className="flex items-center gap-1.5">
             <span className={`size-2 rounded-sm ${color}`} />{label}
-            <b>{report ? formatTokenCompact(report.totals.totalTokens) : "不可用"}</b>
+            <b title={report?.totals.totalTokens.toLocaleString()}>{report ? formatTokenCompact(report.totals.totalTokens) : "不可用"}</b>
           </span>
         ))}
       </figcaption>
@@ -165,18 +179,43 @@ function TokenChart({ ag, codex, preset }: {
           </div>
           <div className="relative flex flex-1">
             {[0, 56, 112].map(top => <div key={top} style={{ top }} className="absolute inset-x-0 border-t border-gray-100 dark:border-gray-800" />)}
-            {days.map(({ date, values }, i) => {
-              const text = [date, ...series.map(({ label }, j) =>
-                label + " " + (values[j]?.toLocaleString() ?? "不可用"))].join(" · ");
+            {days.map(({ date, values, total }, i) => {
+              const text = [
+                date,
+                "合计 " + total.toLocaleString(),
+                ...series.map(({ label }, j) =>
+                  label + " " + (values[j]?.toLocaleString() ?? "不可用")),
+              ].join(" · ");
               return (
                 <div key={date} role="img" aria-label={text} title={text}
                   className="relative min-w-0 flex-1 hover:bg-gray-100/60 dark:hover:bg-gray-800/60">
-                  <div className="flex h-28 items-end justify-center gap-[4%]">
-                    {series.map(({ label, color }, j) => (
-                      <div key={label} className={`w-[35%] max-w-12 rounded-t-sm ${color}`}
-                        style={{ height: ((values[j] ?? 0) / peak * 100) + "%", minHeight: values[j] ? 1 : 0 }} />
-                    ))}
-                  </div>
+                  {mode === "stacked" ? (
+                    <div className="flex h-28 items-end justify-center">
+                      <div
+                        className="flex w-[70%] max-w-14 flex-col-reverse overflow-hidden rounded-t-sm"
+                        style={{ height: (total / peak * 100) + "%", minHeight: total > 0 ? 1 : 0 }}
+                      >
+                        {series.map(({ label, color }, j) => {
+                          const value = values[j] ?? 0;
+                          if (value <= 0 || total <= 0) return null;
+                          return (
+                            <div
+                              key={label}
+                              className={`w-full ${color}`}
+                              style={{ height: (value / total * 100) + "%" }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex h-28 items-end justify-center gap-[4%]">
+                      {series.map(({ label, color }, j) => (
+                        <div key={label} className={`w-[35%] max-w-12 rounded-t-sm ${color}`}
+                          style={{ height: ((values[j] ?? 0) / peak * 100) + "%", minHeight: values[j] ? 1 : 0 }} />
+                      ))}
+                    </div>
+                  )}
                   <div className="mt-1 h-4 text-center text-[10px] text-gray-500 dark:text-gray-400">
                     {count < 30 ? date.slice(5) : (i % 5 === 0 || i === 29) ? date.slice(8) : ""}
                   </div>
@@ -217,9 +256,19 @@ export function OverviewDashboard({
 }: OverviewDashboardProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [tokenPreset, setTokenPreset] = useState<LocalUsagePreset>("7d");
+  const [tokenChartMode, setTokenChartMode] = useState<"stacked" | "grouped">("stacked");
   const [agLocalUsage, setAgLocalUsage] = useState<LocalTokenUsageReport | null>(null);
   const [codexLocalUsage, setCodexLocalUsage] = useState<LocalTokenUsageReport | null>(null);
   const [loadingLocalUsage, setLoadingLocalUsage] = useState(false);
+
+  const combinedLocalUsage = useMemo(
+    () =>
+      combineLocalTokenUsage([
+        { id: "antigravity", label: "Antigravity", report: agLocalUsage },
+        { id: "codex", label: "Codex", report: codexLocalUsage },
+      ]),
+    [agLocalUsage, codexLocalUsage]
+  );
 
   const usageRequest = useRef(0);
   const loadLocalUsage = useCallback(async (preset: LocalUsagePreset) => {
@@ -995,7 +1044,28 @@ export function OverviewDashboard({
               本机会话 Token 用量
             </h2>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 dark:border-gray-700 dark:bg-gray-800">
+              {(
+                [
+                  { id: "stacked", label: "堆叠汇总" },
+                  { id: "grouped", label: "分项对比" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setTokenChartMode(opt.id)}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    tokenChartMode === opt.id
+                      ? "bg-white text-gray-900 shadow-sm dark:bg-gray-900 dark:text-gray-100"
+                      : "text-gray-500 dark:text-gray-400"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             <div className="inline-flex rounded-md border border-gray-200 bg-gray-100 p-0.5 dark:border-gray-700 dark:bg-gray-800">
               {(
                 [
@@ -1033,8 +1103,85 @@ export function OverviewDashboard({
           <p role="status" className="p-6 text-center text-xs text-gray-500">正在读取本机会话…</p>
         ) : (
           <>
-            <TokenChart ag={agLocalUsage} codex={codexLocalUsage} preset={tokenPreset} />
-            <div className="grid flex-1 divide-y divide-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800">
+            <TokenChart
+              ag={agLocalUsage}
+              codex={codexLocalUsage}
+              preset={tokenPreset}
+              mode={tokenChartMode}
+            />
+            {combinedLocalUsage.hasData && (
+              <div className="border-t border-gray-100 px-3.5 py-3 dark:border-gray-800">
+                <div className="rounded-xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50/50 via-white to-emerald-50/50 p-3 dark:border-indigo-900/50 dark:from-indigo-950/20 dark:via-gray-950/40 dark:to-emerald-950/20">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-gray-900 dark:text-gray-100">
+                        合计（汇总）
+                      </span>
+                      <span className="rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-gray-600 ring-1 ring-gray-200 dark:bg-gray-900 dark:text-gray-300 dark:ring-gray-700">
+                        {formatCombinedInclusionLabel(combinedLocalUsage)}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-gray-500 dark:text-gray-400">
+                      {combinedLocalUsage.sessionCount} 会话 · {combinedLocalUsage.turnCount} 轮
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                    <span
+                      title={combinedLocalUsage.totals.totalTokens.toLocaleString()}
+                      className="text-xl font-bold tabular-nums text-gray-900 dark:text-gray-100"
+                    >
+                      {formatTokenCompact(combinedLocalUsage.totals.totalTokens)}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-gray-600 dark:text-gray-300">
+                      {combinedLocalUsage.shares.map((share) => (
+                        <span key={share.id} className="inline-flex items-center gap-1">
+                          <span
+                            className={`size-2 rounded-sm ${
+                              share.id === "antigravity" ? "bg-indigo-500" : "bg-emerald-500"
+                            }`}
+                          />
+                          {share.label} {share.sharePct.toFixed(1)}%
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  {combinedLocalUsage.totals.totalTokens > 0 && (
+                    <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-gray-200/80 dark:bg-gray-800">
+                      {combinedLocalUsage.shares.map((share) => (
+                        <div
+                          key={share.id}
+                          title={`${share.label}: ${share.totalTokens.toLocaleString()} (${share.sharePct.toFixed(1)}%)`}
+                          className={`h-full ${
+                            share.id === "antigravity" ? "bg-indigo-500" : "bg-emerald-500"
+                          }`}
+                          style={{ width: `${share.sharePct}%` }}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <dl className="mt-2.5 grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+                    {([
+                      ["输入", combinedLocalUsage.totals.inputTokens],
+                      ["输出", combinedLocalUsage.totals.outputTokens],
+                      ["缓存读取", combinedLocalUsage.totals.cacheReadTokens],
+                      ["缓存写入", combinedLocalUsage.totals.cacheWriteTokens],
+                      ["推理", combinedLocalUsage.totals.thinkingTokens],
+                    ] as const).map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-gray-500 dark:text-gray-400">{label}</dt>
+                        <dd
+                          title={value.toLocaleString()}
+                          className="mt-0.5 font-semibold tabular-nums text-gray-900 dark:text-gray-100"
+                        >
+                          {formatTokenCompact(value)}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              </div>
+            )}
+            <div className="grid flex-1 divide-y divide-gray-100 border-t border-gray-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0 dark:divide-gray-800 dark:border-gray-800">
               {[
                 { name: "Antigravity", path: "~/.gemini/antigravity", report: agLocalUsage },
                 { name: "Codex", path: "~/.codex/sessions", report: codexLocalUsage },

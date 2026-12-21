@@ -2,6 +2,7 @@ import {
   DEFAULT_AUTO_SWITCH_CONFIG,
   type AccountStatus,
   type AutoSwitchConfig,
+  type AutoSwitchStrategy,
   type ProviderKind,
   type ProviderSyncedSnapshot,
   type QuotaMetric,
@@ -215,6 +216,13 @@ export function codexAccountToUnified(
   };
 }
 
+const VALID_AUTO_SWITCH_STRATEGIES = new Set<AutoSwitchStrategy>([
+  "highest_quota",
+  "soonest_reset",
+  "least_recently_used",
+  "custom_priority",
+]);
+
 export function normalizeAutoSwitchConfig(
   config?: Partial<AutoSwitchConfig> | null
 ): AutoSwitchConfig {
@@ -230,6 +238,21 @@ export function normalizeAutoSwitchConfig(
     typeof config?.pollIntervalSecs === "number" && Number.isFinite(config.pollIntervalSecs)
       ? config.pollIntervalSecs
       : DEFAULT_AUTO_SWITCH_CONFIG.pollIntervalSecs;
+  const strategy: AutoSwitchStrategy =
+    config?.strategy && VALID_AUTO_SWITCH_STRATEGIES.has(config.strategy)
+      ? config.strategy
+      : DEFAULT_AUTO_SWITCH_CONFIG.strategy;
+  const seen = new Set<string>();
+  const priorityOrder = Array.isArray(config?.priorityOrder)
+    ? config.priorityOrder
+        .filter((id): id is string => typeof id === "string")
+        .map((id) => id.trim())
+        .filter((id) => {
+          if (!id || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        })
+    : [];
 
   return {
     enabled:
@@ -244,6 +267,8 @@ export function normalizeAutoSwitchConfig(
       typeof config?.preferWarmedUp === "boolean"
         ? config.preferWarmedUp
         : DEFAULT_AUTO_SWITCH_CONFIG.preferWarmedUp,
+    strategy,
+    priorityOrder,
   };
 }
 
@@ -254,6 +279,7 @@ export function createDefaultProviderSnapshot(provider: ProviderKind): ProviderS
     activeAccountId: null,
     autoSwitchConfig: { ...DEFAULT_AUTO_SWITCH_CONFIG },
     pendingSwitch: null,
+    autoSwitchEvents: [],
     bottleneckPct: null,
   };
 }
@@ -310,6 +336,9 @@ function normalizeProviderSnapshot(
         : prev.autoSwitchConfig,
     pendingSwitch:
       incoming.pendingSwitch !== undefined ? incoming.pendingSwitch : prev.pendingSwitch,
+    autoSwitchEvents: Array.isArray(incoming.autoSwitchEvents)
+      ? incoming.autoSwitchEvents
+      : prev.autoSwitchEvents ?? [],
     bottleneckPct,
   };
 }

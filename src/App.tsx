@@ -28,8 +28,10 @@ import {
 } from "./components";
 import type { AntigravityAddTab } from "./components/AntigravityAddModal";
 import {
+  AUTO_SWITCH_EVENT,
   STATE_SYNCED_EVENT,
   type AccountWithUsage,
+  type AutoSwitchEvent,
   type CodexProcessInfo,
   type CopilotAccountView,
   type CursorAccountView,
@@ -989,6 +991,7 @@ function App() {
     let unlisten: (() => void) | undefined;
     let unlistenAutoWarmup: (() => void) | undefined;
     let unlistenCloseBehavior: (() => void) | undefined;
+    let unlistenAutoSwitchEvent: (() => void) | undefined;
 
     void (async () => {
       if (!isTauriRuntime()) return;
@@ -1046,12 +1049,21 @@ function App() {
           setCloseBehaviorPromptOpen(true);
         }
       );
+      unlistenAutoSwitchEvent = await listen<AutoSwitchEvent>(
+        AUTO_SWITCH_EVENT,
+        ({ payload }) => {
+          const label = payload.provider === "codex" ? "Codex" : "Antigravity";
+          const isError = payload.outcome === "failed" || payload.outcome === "no_candidate";
+          showWarmupToast(`${label} 自动切号：${payload.message}`, isError);
+        }
+      );
     })();
 
     return () => {
       unlisten?.();
       unlistenAutoWarmup?.();
       unlistenCloseBehavior?.();
+      unlistenAutoSwitchEvent?.();
     };
   }, [checkProcesses, formatWarmupError, setForceCloseConfirmOpen, showWarmupToast, switchAccount]);
 
@@ -3237,6 +3249,14 @@ function App() {
           initialAutoSwitchConfigs={{
             codex: syncedState.codex.autoSwitchConfig,
             antigravity: syncedState.antigravity.autoSwitchConfig,
+          }}
+          accountsByProvider={{
+            codex: syncedState.codex.accounts,
+            antigravity: syncedState.antigravity.accounts,
+          }}
+          autoSwitchEvents={{
+            codex: syncedState.codex.autoSwitchEvents ?? [],
+            antigravity: syncedState.antigravity.autoSwitchEvents ?? [],
           }}
           onSaveAutoSwitchConfig={updateAutoSwitchConfig}
           reopenPreference={desktopReopen.preference}

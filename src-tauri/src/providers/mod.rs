@@ -98,6 +98,16 @@ pub enum AutoSwitchMode {
     ForceRestart,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSwitchStrategy {
+    #[default]
+    HighestQuota,
+    SoonestReset,
+    LeastRecentlyUsed,
+    CustomPriority,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AutoSwitchConfig {
@@ -107,6 +117,8 @@ pub struct AutoSwitchConfig {
     pub poll_interval_secs: u64,
     pub mode: AutoSwitchMode,
     pub prefer_warmed_up: bool,
+    pub strategy: AutoSwitchStrategy,
+    pub priority_order: Vec<String>,
 }
 
 impl Default for AutoSwitchConfig {
@@ -118,6 +130,8 @@ impl Default for AutoSwitchConfig {
             poll_interval_secs: 60,
             mode: AutoSwitchMode::SafeIdle,
             prefer_warmed_up: true,
+            strategy: AutoSwitchStrategy::HighestQuota,
+            priority_order: Vec::new(),
         }
     }
 }
@@ -131,6 +145,31 @@ pub struct PendingSwitch {
     pub target_account_id: String,
     pub target_account_label: String,
     pub reason: String,
+    pub created_at: i64,
+    #[serde(default)]
+    pub auto_triggered: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSwitchOutcome {
+    Switched,
+    Pending,
+    NoCandidate,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSwitchEvent {
+    pub provider: ProviderKind,
+    pub from_account_id: Option<String>,
+    pub from_account_label: Option<String>,
+    pub to_account_id: Option<String>,
+    pub to_account_label: Option<String>,
+    pub reason: String,
+    pub outcome: AutoSwitchOutcome,
+    pub message: String,
     pub created_at: i64,
 }
 
@@ -156,6 +195,8 @@ pub struct ProviderSyncedSnapshot {
     pub active_account_id: Option<String>,
     pub auto_switch_config: AutoSwitchConfig,
     pub pending_switch: Option<PendingSwitch>,
+    #[serde(default)]
+    pub auto_switch_events: Vec<AutoSwitchEvent>,
     pub bottleneck_pct: Option<f64>,
 }
 
@@ -171,6 +212,7 @@ pub struct StateSyncedPayload {
 }
 
 pub const STATE_SYNCED_EVENT: &str = "state-synced";
+pub const AUTO_SWITCH_EVENT: &str = "auto-switch-event";
 
 /// Compute the bottleneck remaining percentage across quota metrics.
 pub fn compute_bottleneck_pct(quotas: &[QuotaMetric]) -> Option<f64> {

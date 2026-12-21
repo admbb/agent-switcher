@@ -11,7 +11,9 @@ import {
   DEFAULT_WB_AUTO_TASKS_CONFIG,
   STATE_SYNCED_EVENT,
   type AutoSwitchConfig,
+  type AutoSwitchEvent,
   type AutoSwitchMode,
+  type AutoSwitchStrategy,
   type DockDisplayMode,
   type ProviderKind,
   type StateSyncedPayload,
@@ -31,6 +33,8 @@ interface SettingsModalProps {
   agAccounts: import("../types").UnifiedAccount[];
   activeProvider: ActivePlatform;
   initialAutoSwitchConfigs?: Partial<Record<ProviderKind, AutoSwitchConfig>>;
+  accountsByProvider?: Partial<Record<ProviderKind, import("../types").UnifiedAccount[]>>;
+  autoSwitchEvents?: Partial<Record<ProviderKind, AutoSwitchEvent[]>>;
   onSaveAutoSwitchConfig?: (
     provider: ProviderKind,
     config: AutoSwitchConfig
@@ -48,6 +52,8 @@ export function SettingsModal({
   agAccounts,
   activeProvider,
   initialAutoSwitchConfigs,
+  accountsByProvider,
+  autoSwitchEvents,
   onSaveAutoSwitchConfig,
   reopenPreference,
   onReopenPreferenceChange,
@@ -777,6 +783,12 @@ export function SettingsModal({
               </select>
             </div>
 
+            {selectedProvider === "codex" && (
+              <p className="rounded-lg bg-gray-50 px-2.5 py-2 text-[11px] leading-relaxed text-gray-600 dark:bg-gray-800/70 dark:text-gray-300">
+                触发条件：5h 剩余 ≤ 阈值或周额度 ≤ 2%（距重置不足 15 分钟时暂缓）、授权过期（401）、或本机会话日志实时检测到额度耗尽；保存配置后会立即触发一次检查，并持久化冷却与最近记录。
+              </p>
+            )}
+
             <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
               <input
                 type="checkbox"
@@ -791,8 +803,166 @@ export function SettingsModal({
                 }}
                 className="h-4 w-4 accent-emerald-600"
               />
-              优先选择已预热账号
+              <span>
+                优先选择已预热账号
+                {currentAutoSwitch.strategy === "custom_priority" && (
+                  <span className="ml-1 text-[10px] font-normal text-gray-400 dark:text-gray-500">
+                    （自定义顺序优先时忽略）
+                  </span>
+                )}
+              </span>
             </label>
+
+            <div className="space-y-2 border-t border-gray-100 pt-2.5 dark:border-gray-800">
+              <div>
+                <label
+                  htmlFor="auto-switch-strategy"
+                  className="mb-1 block text-xs font-medium text-gray-700 dark:text-gray-300"
+                >
+                  切号优先级策略
+                </label>
+                <select
+                  id="auto-switch-strategy"
+                  value={currentAutoSwitch.strategy}
+                  disabled={autoSwitchLoading || autoSwitchSaving}
+                  onChange={(event) => {
+                    const next = {
+                      ...currentAutoSwitch,
+                      strategy: event.target.value as AutoSwitchStrategy,
+                    };
+                    void persistAutoSwitchConfig(selectedProvider, next);
+                  }}
+                  className={selectClassName}
+                >
+                  <option value="highest_quota">剩余额度最高优先（默认）</option>
+                  <option value="soonest_reset">最先重置优先（减少窗口浪费）</option>
+                  <option value="least_recently_used">最久未使用优先（均衡轮换）</option>
+                  <option value="custom_priority">自定义账号顺序优先</option>
+                </select>
+              </div>
+
+              {(() => {
+                const providerAccounts =
+                  accountsByProvider?.[selectedProvider] ??
+                  (selectedProvider === "antigravity" ? agAccounts : []);
+                if (providerAccounts.length === 0) return null;
+
+                const byId = new Map(providerAccounts.map((acc) => [acc.id, acc]));
+                const orderedIds = [
+                  ...currentAutoSwitch.priorityOrder.filter((id) => byId.has(id)),
+                  ...providerAccounts
+                    .map((acc) => acc.id)
+                    .filter((id) => !currentAutoSwitch.priorityOrder.includes(id)),
+                ];
+
+                const commitOrder = (nextOrder: string[]) => {
+                  void persistAutoSwitchConfig(selectedProvider, {
+                    ...currentAutoSwitch,
+                    priorityOrder: nextOrder,
+                  });
+                };
+
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-gray-700 dark:text-gray-300">
+                        账号优先级顺序
+                      </span>
+                      <span className="text-[10px] text-gray-400 dark:text-gray-500">
+                        {currentAutoSwitch.strategy === "custom_priority"
+                          ? "优先生效（高于已预热偏好）"
+                          : "当前作为同分决胜顺序"}
+                      </span>
+                    </div>
+                    <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+                      {orderedIds.map((id, idx) => {
+                        const acc = byId.get(id);
+                        if (!acc) return null;
+                        const pct =
+                          typeof acc.bottleneckPct === "number" && Number.isFinite(acc.bottleneckPct)
+                            ? `${Math.round(acc.bottleneckPct)}%`
+                            : "--";
+                        return (
+                          <div
+                            key={id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50/80 px-2 py-1 text-[11px] dark:border-gray-800 dark:bg-gray-900/60"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="w-5 shrink-0 text-[10px] font-semibold tabular-nums text-gray-400 dark:text-gray-500">
+                                #{idx + 1}
+                              </span>
+                              <span
+                                className="truncate font-medium text-gray-800 dark:text-gray-100"
+                                title={acc.email || acc.name}
+                              >
+                                {acc.name || acc.email || acc.id}
+                              </span>
+                              {acc.isActive && (
+                                <span className="shrink-0 rounded bg-emerald-50 px-1 py-0.5 text-[9px] font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                                  当前
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span className="mr-0.5 text-[10px] tabular-nums text-gray-500 dark:text-gray-400">
+                                {pct}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={autoSwitchLoading || autoSwitchSaving || idx === 0}
+                                title="置顶"
+                                onClick={() => {
+                                  const next = [
+                                    id,
+                                    ...orderedIds.filter((item) => item !== id),
+                                  ];
+                                  commitOrder(next);
+                                }}
+                                className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px] text-gray-600 hover:bg-gray-100 disabled:opacity-35 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                              >
+                                顶
+                              </button>
+                              <button
+                                type="button"
+                                disabled={autoSwitchLoading || autoSwitchSaving || idx === 0}
+                                title="上移"
+                                aria-label="上移"
+                                onClick={() => {
+                                  const next = [...orderedIds];
+                                  [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                                  commitOrder(next);
+                                }}
+                                className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px] text-gray-600 hover:bg-gray-100 disabled:opacity-35 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                              >
+                                ↑
+                              </button>
+                              <button
+                                type="button"
+                                disabled={
+                                  autoSwitchLoading ||
+                                  autoSwitchSaving ||
+                                  idx === orderedIds.length - 1
+                                }
+                                title="下移"
+                                aria-label="下移"
+                                onClick={() => {
+                                  const next = [...orderedIds];
+                                  [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                                  commitOrder(next);
+                                }}
+                                className="rounded border border-gray-200 bg-white px-1 py-0.5 text-[10px] text-gray-600 hover:bg-gray-100 disabled:opacity-35 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+                              >
+                                ↓
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
 
             <div className="flex items-center justify-between pt-1">
               <span className="text-[11px] text-gray-500 dark:text-gray-400">
@@ -823,6 +993,64 @@ export function SettingsModal({
                 自动切号配置更新失败：{autoSwitchError}
               </p>
             )}
+
+            {selectedProvider !== "workbuddy" &&
+              (autoSwitchEvents?.[selectedProvider]?.length ?? 0) > 0 && (
+                <div className="space-y-1.5 border-t border-gray-100 pt-2.5 dark:border-gray-800">
+                  <p className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                    最近自动切号记录
+                  </p>
+                  <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                    {(autoSwitchEvents?.[selectedProvider] ?? []).slice(0, 5).map((ev, idx) => {
+                      const badge =
+                        ev.outcome === "switched"
+                          ? {
+                              label: "已切换",
+                              cls: "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300",
+                            }
+                          : ev.outcome === "pending"
+                            ? {
+                                label: "已挂起",
+                                cls: "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300",
+                              }
+                            : ev.outcome === "no_candidate"
+                              ? {
+                                  label: "无备用号",
+                                  cls: "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300",
+                                }
+                              : {
+                                  label: "失败",
+                                  cls: "bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300",
+                                };
+                      return (
+                        <div
+                          key={`${ev.createdAt}-${ev.outcome}-${idx}`}
+                          className="rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-[11px] dark:border-gray-800 dark:bg-gray-900/50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                              {badge.label}
+                            </span>
+                            <span className="text-[10px] tabular-nums text-gray-400 dark:text-gray-500">
+                              {new Date(ev.createdAt * 1000).toLocaleString("zh-CN", {
+                                month: "2-digit",
+                                day: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-gray-700 dark:text-gray-200">{ev.message}</p>
+                          <p className="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                            {ev.fromAccountLabel ?? "当前账号"}
+                            {ev.toAccountLabel ? ` → ${ev.toAccountLabel}` : ""} · {ev.reason}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
           </div>
 
           <div className="border-t border-gray-100 dark:border-gray-800" />
