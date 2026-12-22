@@ -71,6 +71,7 @@ pub struct SyncConfig {
     pub coordinate_refresh: bool,
     pub report_telemetry: bool,
     pub allow_remote_control: bool,
+    pub lan_update_enabled: bool,
     pub last_revision: u64,
     pub last_synced_at: Option<i64>,
     pub last_sync_mode: Option<String>,
@@ -96,6 +97,7 @@ impl Default for SyncConfig {
             coordinate_refresh: true,
             report_telemetry: true,
             allow_remote_control: true,
+            lan_update_enabled: true,
             last_revision: 0,
             last_synced_at: None,
             last_sync_mode: None,
@@ -2204,6 +2206,199 @@ pub async fn lan_set_remote_control(allow: bool) -> Result<SyncConfig, String> {
     persist_sync_config(cfg).map_err(|e| format!("{e:#}"))
 }
 
+#[cfg(desktop)]
+pub const LAN_UPDATE_PROGRESS_EVENT: &str = "lan-update-progress";
+
+pub fn resolve_lan_update_endpoint(config: &SyncConfig) -> Option<String> {
+    if !config.lan_update_enabled || config.server_url.trim().is_empty() {
+        return None;
+    }
+    let base = normalize_server_url(&config.server_url).ok()?;
+    Some(format!("{base}/api/v1/updates/latest.json"))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lan_check_update(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let cfg = load_sync_config();
+    if !cfg.lan_update_enabled {
+        return Ok(json!({
+            "enabled": false,
+            "configured": !cfg.server_url.trim().is_empty(),
+            "available": false,
+            "reason": "disabled",
+        }));
+    }
+    let Some(endpoint) = resolve_lan_update_endpoint(&cfg) else {
+        return Ok(json!({
+            "enabled": true,
+            "configured": false,
+            "available": false,
+            "reason": if cfg.server_url.trim().is_empty() { "unconfigured" } else { "invalid_url" },
+        }));
+    };
+
+    let token = cfg.auth_token.trim().to_string();
+    let probe_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("初始化局域网更新探测客户端失败: {e}"))?;
+    let mut probe_req = probe_client.get(&endpoint);
+    if !token.is_empty() {
+        probe_req = probe_req.bearer_auth(&token);
+    }
+    let probe_resp = probe_req
+        .send()
+        .await
+        .map_err(|e| format!("连接局域网更新服务器失败 ({endpoint}): {e}"))?;
+    let status = probe_resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(json!({
+            "enabled": true,
+            "configured": true,
+            "available": false,
+            "reason": "no_lan_update",
+            "endpoint": endpoint,
+        }));
+    }
+    if !status.is_success() {
+        return Err(format!("局域网更新清单请求失败 ({status})"));
+    }
+
+    let parsed_url =
+        url::Url::parse(&endpoint).map_err(|e| format!("局域网更新地址无效 ({endpoint}): {e}"))?;
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![parsed_url])
+        .map_err(|e| format!("设置局域网更新地址失败: {e}"))?
+        .timeout(Duration::from_secs(15));
+    if !token.is_empty() {
+        builder = builder
+            .header("Authorization", format!("Bearer {token}"))
+            .map_err(|e| format!("设置局域网更新鉴权头失败: {e}"))?;
+    }
+    let updater = builder
+        .build()
+        .map_err(|e| format!("初始化局域网更新器失败: {e}"))?;
+
+    match updater
+        .check()
+        .await
+        .map_err(|e| format!("局域网检查更新失败: {e}"))?
+    {
+        Some(update) => Ok(json!({
+            "enabled": true,
+            "configured": true,
+            "available": true,
+            "version": update.version,
+            "currentVersion": update.current_version,
+            "body": update.body,
+            "date": update.date.map(|d| d.to_string()),
+            "endpoint": endpoint,
+        })),
+        None => Ok(json!({
+            "enabled": true,
+            "configured": true,
+            "available": false,
+            "reason": "up_to_date",
+            "endpoint": endpoint,
+        })),
+    }
+}
+
+#[cfg(not(desktop))]
+#[tauri::command]
+pub async fn lan_check_update(_app: tauri::AppHandle) -> Result<Value, String> {
+    Ok(json!({
+        "enabled": false,
+        "configured": false,
+        "available": false,
+        "reason": "unsupported_platform",
+    }))
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn lan_install_update(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let cfg = load_sync_config();
+    let endpoint = resolve_lan_update_endpoint(&cfg)
+        .ok_or_else(|| "未启用或未配置局域网热更新服务器地址".to_string())?;
+    let token = cfg.auth_token.trim().to_string();
+    let parsed_url =
+        url::Url::parse(&endpoint).map_err(|e| format!("局域网更新地址无效 ({endpoint}): {e}"))?;
+
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![parsed_url])
+        .map_err(|e| format!("设置局域网更新地址失败: {e}"))?
+        .timeout(Duration::from_secs(120));
+    if !token.is_empty() {
+        builder = builder
+            .header("Authorization", format!("Bearer {token}"))
+            .map_err(|e| format!("设置局域网更新鉴权头失败: {e}"))?;
+    }
+    let updater = builder
+        .build()
+        .map_err(|e| format!("初始化局域网更新器失败: {e}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| format!("局域网检查更新失败: {e}"))?
+        .ok_or_else(|| "局域网暂无可安装的新版本".to_string())?;
+
+    let version = update.version.clone();
+    let app_for_progress = app.clone();
+    let app_for_finish = app.clone();
+    let mut started = false;
+
+    update
+        .download_and_install(
+            move |chunk_length, content_length| {
+                if !started {
+                    started = true;
+                    let _ = app_for_progress.emit(
+                        LAN_UPDATE_PROGRESS_EVENT,
+                        json!({
+                            "event": "Started",
+                            "data": { "contentLength": content_length },
+                        }),
+                    );
+                }
+                let _ = app_for_progress.emit(
+                    LAN_UPDATE_PROGRESS_EVENT,
+                    json!({
+                        "event": "Progress",
+                        "data": { "chunkLength": chunk_length },
+                    }),
+                );
+            },
+            move || {
+                let _ = app_for_finish.emit(
+                    LAN_UPDATE_PROGRESS_EVENT,
+                    json!({ "event": "Finished" }),
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("局域网下载或安装更新失败: {e}"))?;
+
+    Ok(json!({
+        "ok": true,
+        "version": version,
+        "source": "lan",
+    }))
+}
+
+#[cfg(not(desktop))]
+#[tauri::command]
+pub async fn lan_install_update(_app: tauri::AppHandle) -> Result<Value, String> {
+    Err("当前平台不支持局域网热更新".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2344,5 +2539,20 @@ mod tests {
         );
         assert!(normalize_server_url("").is_err());
         assert!(normalize_server_url("ftp://192.168.1.1").is_err());
+    }
+
+    #[test]
+    fn resolve_lan_update_endpoint_respects_toggle_and_url() {
+        let mut cfg = SyncConfig::default();
+        assert_eq!(resolve_lan_update_endpoint(&cfg), None);
+
+        cfg.server_url = "192.168.100.159:8787/".to_string();
+        assert_eq!(
+            resolve_lan_update_endpoint(&cfg).as_deref(),
+            Some("http://192.168.100.159:8787/api/v1/updates/latest.json")
+        );
+
+        cfg.lan_update_enabled = false;
+        assert_eq!(resolve_lan_update_endpoint(&cfg), None);
     }
 }

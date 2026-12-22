@@ -1498,6 +1498,9 @@
         `单平台详情:    ${base}/api/v1/providers/codex  (codex | antigravity | workbuddy | copilot | cursor)`,
         `远程控制指令:  POST ${base}/api/v1/coord/command`,
         `设备列表:      ${base}/api/v1/coord/devices`,
+        `局域网更新状态: ${base}/api/v1/updates/status`,
+        `局域网更新清单: ${base}/api/v1/updates/latest.json  (上传: PUT + SYNC_TOKEN)`,
+        `局域网更新包:   ${base}/api/v1/updates/assets/<filename>  (上传: PUT + SYNC_TOKEN)`,
       ].join("\n");
       if (state.haYaml) document.getElementById("haYaml").textContent = state.haYaml;
       if (state.coordStatus) document.getElementById("coordStatus").textContent = JSON.stringify(state.coordStatus, null, 2);

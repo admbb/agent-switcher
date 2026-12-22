@@ -141,6 +141,8 @@ pub fn run() {
             sync::lan_get_devices,
             sync::lan_send_command,
             sync::lan_set_remote_control,
+            sync::lan_check_update,
+            sync::lan_install_update,
             // Embedded Web UI server toggle
             web::web_server_status,
             web::web_server_start,

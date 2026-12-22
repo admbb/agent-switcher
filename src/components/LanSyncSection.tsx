@@ -6,6 +6,7 @@ import {
   type SyncRunReceipt,
   type SyncServerMeta,
 } from "../types";
+import { CHECK_FOR_UPDATES_EVENT } from "./UpdateChecker";
 
 function formatSyncTime(ts: number | null): string {
   if (!ts) return "尚未同步";
@@ -401,6 +402,37 @@ export function LanSyncSection() {
             />
             向 Docker 上报账号名称、邮箱和额度（供局域网设备复用，不含登录令牌）
           </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <label className="flex items-center gap-1.5 text-xs text-gray-800 dark:text-gray-200">
+              <input
+                type="checkbox"
+                checked={config.lanUpdateEnabled}
+                disabled={busy}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, lanUpdateEnabled: e.target.checked }))
+                }
+                className="h-3.5 w-3.5 accent-emerald-600"
+              />
+              优先从局域网同步服务检查热更新（自动校验签名，不可用时回退 GitHub）
+            </label>
+            <button
+              type="button"
+              disabled={busy || !config.serverUrl.trim()}
+              onClick={async () => {
+                const saved = await persistConfig(config, true);
+                if (!saved) return;
+                window.dispatchEvent(new Event(CHECK_FOR_UPDATES_EVENT));
+              }}
+              className="rounded-md border border-gray-300 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+            >
+              立即检查更新
+            </button>
+          </div>
+          {config.lanUpdateEnabled && (
+            <p className="pl-5 text-[10px] font-mono text-gray-500 dark:text-gray-400 break-all">
+              清单端点：{normalizedBase}/api/v1/updates/latest.json
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">

@@ -1,16 +1,30 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import type { Update } from "@tauri-apps/plugin-updater";
+import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 import { isTauriRuntime } from "../lib/platform";
 import { installUpdate, type UpdateInstallationStatus } from "../lib/updateInstallation";
 
 export const CHECK_FOR_UPDATES_EVENT = "agent-switcher:check-for-updates";
+const LAN_UPDATE_PROGRESS_EVENT = "lan-update-progress";
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+interface LanCheckUpdateResult {
+  enabled: boolean;
+  configured: boolean;
+  available: boolean;
+  version?: string;
+  currentVersion?: string;
+  body?: string | null;
+  date?: string | null;
+  endpoint?: string;
+  reason?: string;
+}
 
 type UpdateStatus =
   | { kind: "idle" }
   | { kind: "checking"; manual: boolean }
-  | { kind: "up-to-date" }
-  | { kind: "available"; update: Update }
+  | { kind: "up-to-date"; source?: "lan" | "github" }
+  | { kind: "available"; source: "github"; version: string; body?: string; update: Update }
+  | { kind: "available"; source: "lan"; version: string; body?: string }
   | UpdateInstallationStatus
   | { kind: "error"; message: string };
 
@@ -37,23 +51,68 @@ export function UpdateChecker() {
       setDismissed(false);
     }
 
+    let lanError: string | null = null;
+    let lanUpToDate = false;
+
     try {
+      // 1. Prefer LAN sync server hot-update when enabled and configured.
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const lan = await invoke<LanCheckUpdateResult>("lan_check_update");
+        if (lan?.available && lan.version) {
+          setDismissed(false);
+          setStatus({
+            kind: "available",
+            source: "lan",
+            version: lan.version,
+            body: lan.body ?? undefined,
+          });
+          return;
+        }
+        if (lan?.reason === "up_to_date") {
+          lanUpToDate = true;
+        }
+      } catch (err) {
+        lanError = err instanceof Error ? err.message : String(err);
+        console.warn("LAN update check failed, falling back to GitHub:", err);
+      }
+
+      // 2. Fallback to official GitHub Releases endpoint.
       const { check } = await import("@tauri-apps/plugin-updater");
       // Bound checks on offline or unresponsive update endpoints.
-      const update = await check({ timeout: 30000 });
+      const update = await check({ timeout: lanUpToDate ? 12000 : 30000 });
       if (update) {
         // Dismissing progress must not hide a discovered update.
         setDismissed(false);
-        setStatus({ kind: "available", update });
+        setStatus({
+          kind: "available",
+          source: "github",
+          version: update.version,
+          body: update.body ?? undefined,
+          update,
+        });
       } else {
-        setStatus(manualRequestedRef.current ? { kind: "up-to-date" } : { kind: "idle" });
+        setStatus(
+          manualRequestedRef.current
+            ? { kind: "up-to-date", source: lanUpToDate ? "lan" : "github" }
+            : { kind: "idle" }
+        );
       }
     } catch (err) {
       console.error("Update check failed:", err);
-      if (manualRequestedRef.current) {
+      if (lanUpToDate) {
+        setStatus(
+          manualRequestedRef.current
+            ? { kind: "up-to-date", source: "lan" }
+            : { kind: "idle" }
+        );
+      } else if (manualRequestedRef.current) {
+        const githubMessage = err instanceof Error ? err.message : String(err);
         setStatus({
           kind: "error",
-          message: err instanceof Error ? err.message : String(err),
+          message: lanError
+            ? `局域网：${lanError}；GitHub：${githubMessage}`
+            : githubMessage,
         });
       } else {
         setStatus({ kind: "idle" });
@@ -89,11 +148,28 @@ export function UpdateChecker() {
 
   const handleDownloadAndInstall = async () => {
     if (status.kind !== "available") return;
-    const { update } = status;
 
     try {
       if (!isTauriRuntime()) return;
-      await installUpdate(update, setStatus);
+      if (status.source === "lan") {
+        const lanUpdater: Pick<Update, "downloadAndInstall"> = {
+          async downloadAndInstall(onEvent) {
+            const { invoke } = await import("@tauri-apps/api/core");
+            const { listen } = await import("@tauri-apps/api/event");
+            const unlisten = await listen<DownloadEvent>(LAN_UPDATE_PROGRESS_EVENT, (event) => {
+              onEvent?.(event.payload);
+            });
+            try {
+              await invoke("lan_install_update");
+            } finally {
+              unlisten();
+            }
+          },
+        };
+        await installUpdate(lanUpdater, setStatus);
+      } else {
+        await installUpdate(status.update, setStatus);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error("Update install failed:", err);
@@ -141,7 +217,7 @@ export function UpdateChecker() {
         {status.kind === "up-to-date" && (
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm font-medium text-gray-900 dark:text-gray-100" role="status">
-              Agent Switcher 已是最新版本。
+              Agent Switcher 已是最新版本{status.source === "lan" ? "（局域网校验）" : ""}。
             </p>
             <button onClick={() => setDismissed(true)} className="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300">
               关闭
@@ -152,11 +228,14 @@ export function UpdateChecker() {
           <div className="flex items-start gap-3">
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                发现新版本：v{status.update.version}
+                发现新版本：v{status.version}
+                <span className="ml-1.5 text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+                  {status.source === "lan" ? "局域网热更新" : "GitHub"}
+                </span>
               </p>
-              {status.update.body && (
+              {status.body && (
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
-                  {status.update.body}
+                  {status.body}
                 </p>
               )}
             </div>

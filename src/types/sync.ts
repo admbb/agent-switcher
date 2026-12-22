@@ -15,6 +15,7 @@ export interface SyncConfig {
   coordinateRefresh: boolean;
   reportTelemetry: boolean;
   allowRemoteControl: boolean;
+  lanUpdateEnabled: boolean;
   lastRevision: number;
   lastSyncedAt: number | null;
   lastSyncMode: string | null;
@@ -63,6 +64,7 @@ export const DEFAULT_SYNC_CONFIG: SyncConfig = {
   coordinateRefresh: true,
   reportTelemetry: true,
   allowRemoteControl: true,
+  lanUpdateEnabled: true,
   lastRevision: 0,
   lastSyncedAt: null,
   lastSyncMode: null,

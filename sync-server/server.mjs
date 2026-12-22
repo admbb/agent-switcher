@@ -1,5 +1,6 @@
 import http from "node:http";
 import crypto from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,6 +107,187 @@ function readRequestBody(req, maxBytes) {
       if (!aborted) reject(err);
     });
   });
+}
+
+function validateUpdateManifest(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return "manifest must be a JSON object";
+  }
+  if (typeof payload.version !== "string" || !payload.version.trim()) {
+    return "manifest.version must be a non-empty string";
+  }
+  if (!payload.platforms || typeof payload.platforms !== "object" || Array.isArray(payload.platforms)) {
+    return "manifest.platforms must be an object";
+  }
+  for (const [key, entry] of Object.entries(payload.platforms)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return `manifest.platforms.${key} must be an object`;
+    }
+    if (typeof entry.url !== "string" || !entry.url.trim()) {
+      return `manifest.platforms.${key}.url must be a non-empty string`;
+    }
+    if (typeof entry.signature !== "string" || !entry.signature.trim()) {
+      return `manifest.platforms.${key}.signature must be a non-empty string`;
+    }
+  }
+  return null;
+}
+
+function isSafeUpdateAssetName(name) {
+  if (typeof name !== "string") return false;
+  if (!name || name.length > 180) return false;
+  if (name.startsWith(".")) return false;
+  if (name === "latest.json") return false;
+  if (name.includes("..")) return false;
+  return /^[A-Za-z0-9._-]+$/.test(name);
+}
+
+function resolveUpdateAssetNameFromUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const prefix = "/api/v1/updates/assets/";
+  let candidate = null;
+  if (trimmed.startsWith(prefix)) {
+    const rest = trimmed.slice(prefix.length).split("?")[0].split("#")[0];
+    if (rest.includes("/")) return null;
+    try {
+      candidate = decodeURIComponent(rest);
+    } catch {
+      return null;
+    }
+  } else if (trimmed.startsWith("./")) {
+    const rest = trimmed.slice(2);
+    if (!rest.includes("/")) candidate = rest;
+  } else if (!trimmed.includes("://") && !trimmed.startsWith("/") && !trimmed.includes("/")) {
+    candidate = trimmed;
+  }
+  return candidate && isSafeUpdateAssetName(candidate) ? candidate : null;
+}
+
+function rewriteManifestAssetUrls(manifest, baseOrigin, queryToken) {
+  const tokenSuffix = queryToken ? `?token=${encodeURIComponent(queryToken)}` : "";
+  const platforms = {};
+  for (const [key, entry] of Object.entries(manifest.platforms || {})) {
+    if (!entry || typeof entry !== "object") continue;
+    const assetName = resolveUpdateAssetNameFromUrl(entry.url);
+    platforms[key] = assetName
+      ? {
+          ...entry,
+          url: `${baseOrigin}/api/v1/updates/assets/${encodeURIComponent(assetName)}${tokenSuffix}`,
+        }
+      : { ...entry };
+  }
+  return {
+    ...manifest,
+    platforms,
+  };
+}
+
+function extractRequestOrigin(req, url) {
+  const fwdProto = String(req.headers["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = fwdProto === "https" || fwdProto === "http" ? fwdProto : url.protocol.replace(/:$/, "");
+  const fwdHost = String(req.headers["x-forwarded-host"] || "")
+    .split(",")[0]
+    .trim();
+  const host = fwdHost || req.headers.host || url.host;
+  return `${proto}://${host}`;
+}
+
+function guessAssetContentType(filename) {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".sig")) return "text/plain; charset=utf-8";
+  if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+  if (lower.endsWith(".zip")) return "application/zip";
+  if (lower.endsWith(".gz") || lower.endsWith(".tgz")) return "application/gzip";
+  return "application/octet-stream";
+}
+
+function streamRequestToFile(req, destPath, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const dir = path.dirname(destPath);
+    const tmpPath = path.join(
+      dir,
+      `.${path.basename(destPath)}.${crypto.randomBytes(6).toString("hex")}.tmp`
+    );
+    const out = createWriteStream(tmpPath, { mode: 0o600 });
+    let total = 0;
+    let settled = false;
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      out.destroy();
+      req.destroy();
+      fs.unlink(tmpPath).catch(() => {});
+      reject(err);
+    };
+
+    req.on("data", (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        const err = new Error(`Update asset exceeds limit (${maxBytes} bytes)`);
+        err.statusCode = 413;
+        fail(err);
+        return;
+      }
+      if (!out.write(chunk)) {
+        req.pause();
+        out.once("drain", () => {
+          if (!settled) req.resume();
+        });
+      }
+    });
+
+    req.on("aborted", () => {
+      const err = new Error("Upload aborted");
+      err.statusCode = 400;
+      fail(err);
+    });
+
+    req.on("error", fail);
+    out.on("error", fail);
+
+    req.on("end", () => {
+      if (settled) return;
+      out.end(() => {
+        if (settled) return;
+        fs.rename(tmpPath, destPath)
+          .then(() => {
+            settled = true;
+            resolve(total);
+          })
+          .catch(fail);
+      });
+    });
+  });
+}
+
+function parseAssetSegment(pathname) {
+  const prefix = "/api/v1/updates/assets/";
+  if (!pathname.startsWith(prefix)) return null;
+  const rawSegment = pathname.slice(prefix.length);
+  if (!rawSegment || rawSegment.includes("/") || rawSegment.includes("\\")) {
+    return { error: "invalid_asset_name" };
+  }
+  const lowerRaw = rawSegment.toLowerCase();
+  if (lowerRaw.includes("%2f") || lowerRaw.includes("%5c")) {
+    return { error: "invalid_asset_name" };
+  }
+  let filename;
+  try {
+    filename = decodeURIComponent(rawSegment);
+  } catch {
+    return { error: "invalid_asset_name" };
+  }
+  if (!isSafeUpdateAssetName(filename)) {
+    return { error: "invalid_asset_name" };
+  }
+  return { filename };
 }
 
 function validateEnvelope(payload) {
@@ -932,6 +1114,8 @@ export function createSyncServer(options = {}) {
   const maxHistory = parsePositiveInt(options.maxHistory ?? process.env.MAX_HISTORY, 20);
   const maxBodyBytes =
     parsePositiveInt(options.maxBodyMb ?? process.env.MAX_BODY_MB, 32) * 1024 * 1024;
+  const maxUpdateAssetBytes =
+    parsePositiveInt(options.maxUpdateAssetMb ?? process.env.MAX_UPDATE_ASSET_MB, 512) * 1024 * 1024;
   const defaultMinRefreshInterval = parsePositiveInt(
     options.coordMinIntervalSecs ?? process.env.COORD_MIN_INTERVAL_SECS,
     55
@@ -942,6 +1126,8 @@ export function createSyncServer(options = {}) {
   const commandsFile = path.join(dataDir, "commands.json");
   const workbuddyTasksFile = path.join(dataDir, "workbuddy-tasks.json");
   const historyDir = path.join(dataDir, "history");
+  const updatesDir = path.join(dataDir, "updates");
+  const updatesManifestFile = path.join(updatesDir, "latest.json");
 
   // In-memory active refresh leases: Map<scopeKey, { leaseId, deviceId, deviceName, provider, scope, acquiredAt, expiresAt }>
   const activeLeases = new Map();
@@ -1128,6 +1314,9 @@ export function createSyncServer(options = {}) {
           pathname === "/api/v1/ha/config-yaml" ||
           pathname === "/api/v1/coord/status" ||
           pathname === "/api/v1/coord/devices" ||
+          pathname === "/api/v1/updates/status" ||
+          pathname === "/api/v1/updates/latest.json" ||
+          pathname.startsWith("/api/v1/updates/assets/") ||
           pathname.startsWith("/api/v1/providers/"));
 
       if (isReadOnlyExternalEndpoint) {
@@ -1225,6 +1414,100 @@ export function createSyncServer(options = {}) {
             accountsByProvider,
             recentCommands: commands.slice(-20).reverse(),
           });
+          return;
+        }
+
+        if (pathname === "/api/v1/updates/status") {
+          const manifest = await readJsonIfExists(updatesManifestFile);
+          let files = [];
+          try {
+            const entries = await fs.readdir(updatesDir, { withFileTypes: true });
+            const stats = await Promise.all(
+              entries
+                .filter((e) => e.isFile() && isSafeUpdateAssetName(e.name))
+                .map(async (e) => {
+                  const st = await fs.stat(path.join(updatesDir, e.name));
+                  return {
+                    name: e.name,
+                    sizeBytes: st.size,
+                    mtime: Math.floor(st.mtimeMs / 1000),
+                  };
+                })
+            );
+            files = stats.sort((a, b) => a.name.localeCompare(b.name));
+          } catch (err) {
+            if (!err || err.code !== "ENOENT") throw err;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            available: Boolean(manifest && typeof manifest === "object"),
+            version: manifest?.version ?? null,
+            pub_date: manifest?.pub_date ?? null,
+            notes: manifest?.notes ?? null,
+            platforms: manifest?.platforms && typeof manifest.platforms === "object"
+              ? Object.keys(manifest.platforms)
+              : [],
+            files,
+          });
+          return;
+        }
+
+        if (pathname === "/api/v1/updates/latest.json") {
+          const manifest = await readJsonIfExists(updatesManifestFile);
+          if (!manifest) {
+            sendJson(res, 404, {
+              error: "no_lan_update",
+              message: "No LAN update manifest uploaded yet",
+            });
+            return;
+          }
+          const hasBearer = String(req.headers.authorization || "").startsWith("Bearer ");
+          const queryToken = !hasBearer ? (url.searchParams.get("token") || "").trim() : "";
+          const origin = extractRequestOrigin(req, url);
+          sendJson(res, 200, rewriteManifestAssetUrls(manifest, origin, queryToken));
+          return;
+        }
+
+        if (pathname.startsWith("/api/v1/updates/assets/")) {
+          const parsed = parseAssetSegment(pathname);
+          if (!parsed || parsed.error) {
+            sendJson(res, 400, {
+              error: "invalid_asset_name",
+              message: "Invalid update asset filename",
+            });
+            return;
+          }
+          const assetPath = path.join(updatesDir, parsed.filename);
+          let st;
+          try {
+            st = await fs.stat(assetPath);
+          } catch (err) {
+            if (err && err.code === "ENOENT") {
+              sendJson(res, 404, { error: "asset_not_found" });
+              return;
+            }
+            throw err;
+          }
+          if (!st.isFile()) {
+            sendJson(res, 404, { error: "asset_not_found" });
+            return;
+          }
+          res.writeHead(200, {
+            "Content-Type": guessAssetContentType(parsed.filename),
+            "Content-Length": st.size,
+            "Cache-Control": "no-store",
+            "Access-Control-Allow-Origin": "*",
+            "Content-Disposition": `attachment; filename="${parsed.filename}"`,
+          });
+          const stream = createReadStream(assetPath);
+          stream.on("error", () => {
+            if (!res.headersSent) {
+              sendJson(res, 500, { error: "asset_read_failed" });
+            } else {
+              res.destroy();
+            }
+          });
+          stream.pipe(res);
           return;
         }
 
@@ -1684,6 +1967,60 @@ export function createSyncServer(options = {}) {
         return;
       }
 
+      // ---- LAN Hot-Update Hosting (write requires SYNC_TOKEN) ----
+      if (req.method === "PUT" && pathname === "/api/v1/updates/latest.json") {
+        const rawBody = await readRequestBody(req, Math.min(maxBodyBytes, 2 * 1024 * 1024));
+        let parsed;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          sendJson(res, 400, { error: "invalid_json", message: "Request body is not valid JSON" });
+          return;
+        }
+        const manifestError = validateUpdateManifest(parsed);
+        if (manifestError) {
+          sendJson(res, 400, { error: "invalid_manifest", message: manifestError });
+          return;
+        }
+        const saved = await runSerialized(async () => {
+          await fs.mkdir(updatesDir, { recursive: true });
+          const doc = {
+            version: parsed.version.trim(),
+            ...(typeof parsed.notes === "string" ? { notes: parsed.notes } : {}),
+            ...(typeof parsed.pub_date === "string" ? { pub_date: parsed.pub_date } : {}),
+            platforms: parsed.platforms,
+          };
+          await atomicWriteJson(updatesManifestFile, doc);
+          return doc;
+        });
+        sendJson(res, 200, {
+          ok: true,
+          version: saved.version,
+          platforms: Object.keys(saved.platforms),
+        });
+        return;
+      }
+
+      if (req.method === "PUT" && pathname.startsWith("/api/v1/updates/assets/")) {
+        const parsed = parseAssetSegment(pathname);
+        if (!parsed || parsed.error) {
+          sendJson(res, 400, {
+            error: "invalid_asset_name",
+            message: "Invalid update asset filename",
+          });
+          return;
+        }
+        await fs.mkdir(updatesDir, { recursive: true });
+        const destPath = path.join(updatesDir, parsed.filename);
+        const sizeBytes = await streamRequestToFile(req, destPath, maxUpdateAssetBytes);
+        sendJson(res, 200, {
+          ok: true,
+          filename: parsed.filename,
+          sizeBytes,
+        });
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/api/v1/vault/meta") {
         const vault = await readJsonIfExists(vaultFile);
         if (!vault) {
@@ -1847,6 +2184,7 @@ if (isMain) {
   }
 
   await fs.mkdir(path.join(dataDir, "history"), { recursive: true });
+  await fs.mkdir(path.join(dataDir, "updates"), { recursive: true });
 
   // Drop root privileges to uid/gid 1000 (node) only after entrypoint verified real write access
   if (

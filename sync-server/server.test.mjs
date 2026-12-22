@@ -834,3 +834,167 @@ test("model usage breakdown aggregates dailyByModel across devices and supports 
     await ctx.close();
   }
 });
+
+test("LAN hot-update hosting handles auth, validation, streaming assets, and manifest URL rewriting", async () => {
+  const ctx = await startTestServer();
+  const writeHeaders = { Authorization: "Bearer test-secret-token-123" };
+  const readHeaders = { Authorization: "Bearer readonly-ha-token-456" };
+  const payloadBytes = Buffer.from("fake-signed-installer-payload-0.2.38");
+
+  try {
+    // Unauthenticated reads fail with 401
+    assert.equal((await fetch(`${ctx.baseUrl}/api/v1/updates/status`)).status, 401);
+    assert.equal((await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`)).status, 401);
+
+    // READ_TOKEN cannot upload manifest or assets
+    assert.equal(
+      (
+        await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, {
+          method: "PUT",
+          headers: { ...readHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ version: "0.2.38", platforms: {} }),
+        })
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await fetch(`${ctx.baseUrl}/api/v1/updates/assets/app.exe`, {
+          method: "PUT",
+          headers: readHeaders,
+          body: payloadBytes,
+        })
+      ).status,
+      401
+    );
+
+    // Empty state returns 404 no_lan_update and status available=false
+    const emptyLatest = await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, { headers: readHeaders });
+    assert.equal(emptyLatest.status, 404);
+    assert.equal((await emptyLatest.json()).error, "no_lan_update");
+
+    const emptyStatus = await (
+      await fetch(`${ctx.baseUrl}/api/v1/updates/status`, { headers: readHeaders })
+    ).json();
+    assert.equal(emptyStatus.ok, true);
+    assert.equal(emptyStatus.available, false);
+    assert.deepEqual(emptyStatus.files, []);
+
+    // Reject invalid manifest and unsafe filenames
+    assert.equal(
+      (
+        await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, {
+          method: "PUT",
+          headers: { ...writeHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ version: "", platforms: {} }),
+        })
+      ).status,
+      400
+    );
+    for (const badName of [".hidden", "latest.json", "foo..bar", "a%2fb.exe", "a%5cb.exe"]) {
+      const badPut = await fetch(`${ctx.baseUrl}/api/v1/updates/assets/${badName}`, {
+        method: "PUT",
+        headers: writeHeaders,
+        body: payloadBytes,
+      });
+      assert.equal(badPut.status, 400, `expected 400 for bad asset name ${badName}`);
+    }
+
+    // Upload asset with SYNC_TOKEN and download with READ_TOKEN
+    const assetName = "AgentSwitcher_0.2.38_x64-setup.exe";
+    const uploadRes = await fetch(`${ctx.baseUrl}/api/v1/updates/assets/${assetName}`, {
+      method: "PUT",
+      headers: { ...writeHeaders, "Content-Type": "application/octet-stream" },
+      body: payloadBytes,
+    });
+    assert.equal(uploadRes.status, 200);
+    const uploaded = await uploadRes.json();
+    assert.equal(uploaded.filename, assetName);
+    assert.equal(uploaded.sizeBytes, payloadBytes.length);
+
+    const dlRes = await fetch(`${ctx.baseUrl}/api/v1/updates/assets/${assetName}`, {
+      headers: readHeaders,
+    });
+    assert.equal(dlRes.status, 200);
+    assert.equal(Number(dlRes.headers.get("content-length")), payloadBytes.length);
+    const dlBytes = Buffer.from(await dlRes.arrayBuffer());
+    assert.deepEqual(dlBytes, payloadBytes);
+
+    // Upload manifest referencing relative asset + external HTTPS fallback
+    const manifestPut = await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, {
+      method: "PUT",
+      headers: { ...writeHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        version: "0.2.38",
+        notes: "LAN hot update test",
+        pub_date: "2026-12-23T00:00:00Z",
+        platforms: {
+          "windows-x86_64": {
+            signature: "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Q=",
+            url: assetName,
+          },
+          "darwin-aarch64": {
+            signature: "dW50cnVzdGVkIGNvbW1lbnQ6IG1hYw==",
+            url: "https://example.com/releases/app.tar.gz",
+          },
+        },
+      }),
+    });
+    assert.equal(manifestPut.status, 200);
+
+    // Bearer auth rewrites relative filename without query token
+    const latestBearer = await (
+      await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, { headers: readHeaders })
+    ).json();
+    assert.equal(latestBearer.version, "0.2.38");
+    assert.equal(
+      latestBearer.platforms["windows-x86_64"].url,
+      `${ctx.baseUrl}/api/v1/updates/assets/${assetName}`
+    );
+    assert.equal(
+      latestBearer.platforms["darwin-aarch64"].url,
+      "https://example.com/releases/app.tar.gz"
+    );
+
+    // Query token auth appends ?token= to rewritten URL
+    const latestQuery = await (
+      await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json?token=readonly-ha-token-456`)
+    ).json();
+    assert.equal(
+      latestQuery.platforms["windows-x86_64"].url,
+      `${ctx.baseUrl}/api/v1/updates/assets/${assetName}?token=readonly-ha-token-456`
+    );
+
+    // X-Forwarded-* headers rewrite origin cleanly
+    const latestFwd = await (
+      await fetch(`${ctx.baseUrl}/api/v1/updates/latest.json`, {
+        headers: {
+          ...readHeaders,
+          "X-Forwarded-Proto": "https",
+          "X-Forwarded-Host": "updates.lan:8443",
+        },
+      })
+    ).json();
+    assert.equal(
+      latestFwd.platforms["windows-x86_64"].url,
+      `https://updates.lan:8443/api/v1/updates/assets/${assetName}`
+    );
+
+    // Status reflects published manifest & uploaded files
+    const status = await (
+      await fetch(`${ctx.baseUrl}/api/v1/updates/status`, { headers: readHeaders })
+    ).json();
+    assert.equal(status.available, true);
+    assert.equal(status.version, "0.2.38");
+    assert.deepEqual(status.platforms.sort(), ["darwin-aarch64", "windows-x86_64"]);
+    assert.equal(status.files.length, 1);
+    assert.equal(status.files[0].name, assetName);
+    assert.equal(status.files[0].sizeBytes, payloadBytes.length);
+
+    // Web UI documents LAN update endpoints
+    const webHtml = await (await fetch(`${ctx.baseUrl}/`)).text();
+    assert.ok(webHtml.includes("/api/v1/updates/latest.json"));
+  } finally {
+    await ctx.close();
+  }
+});
