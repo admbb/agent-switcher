@@ -101,7 +101,7 @@
     .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
     .grid { display: grid; gap: 14px; }
     .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
-    .usage-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .usage-provider-grid { grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); }
     .provider-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
     .meta-strip-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); margin-bottom: 14px; }
     .card {
@@ -294,6 +294,21 @@
       background: var(--primary);
       color: var(--primary-fg);
       border-color: var(--primary);
+    }
+    .token-agent-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      opacity: 0.55;
+      border-style: dashed;
+    }
+    .token-agent-toggle.active {
+      opacity: 1;
+      border-style: solid;
+      border-color: var(--text);
+      background: var(--muted);
+      color: var(--text);
     }
     .usage-rollup-line {
       font-size: 11px;
@@ -679,7 +694,10 @@
           <div class="section-divider">
             <div class="section-toolbar">
               <div class="card-title" id="tokenSummaryTitle">全部设备</div>
-              <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
+              <div class="row" style="gap:8px;flex-wrap:wrap">
+                <div id="tokenAgentFilters" class="row" style="gap:6px" role="group" aria-label="选择要显示的软件 Token"></div>
+                <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
+              </div>
             </div>
             <div id="tokenSummary"></div>
           </div>
@@ -785,6 +803,21 @@
   <script>
     const TOKEN_KEY = "as_docker_sync_token";
     const THEME_KEY = "as_docker_theme";
+    const TOKEN_AGENTS_KEY = "as_docker_token_agents";
+    const ALL_TOKEN_AGENTS = [
+      { key: "antigravity", label: "Antigravity", color: "#6366f1" },
+      { key: "codex", label: "Codex", color: "#10b981" },
+    ];
+    function loadTokenAgents() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(TOKEN_AGENTS_KEY) || "null");
+        if (Array.isArray(raw)) {
+          const valid = ALL_TOKEN_AGENTS.map(a => a.key).filter(k => raw.includes(k));
+          if (valid.length > 0) return valid;
+        }
+      } catch {}
+      return ALL_TOKEN_AGENTS.map(a => a.key);
+    }
     const PROVIDERS = [
       { key: "codex", name: "Codex" },
       { key: "antigravity", name: "Antigravity" },
@@ -801,6 +834,7 @@
       selectedDevice: "",
       usageDevice: ALL_DEVICES_KEY,
       tokenView: "stacked",
+      tokenAgents: loadTokenAgents(),
       modelFilter: "all",
       modelExpanded: false,
       trackedCmdIds: [],
@@ -1040,11 +1074,7 @@
           : `仅查看 ${device?.deviceName || "单设备"}`;
       }
 
-      const SUMMARY_PROVIDERS = [
-        { key: "antigravity", name: "Antigravity" },
-        { key: "codex", name: "Codex" },
-      ];
-      document.getElementById("usageSummary").innerHTML = SUMMARY_PROVIDERS.map(({ key, name }) => {
+      document.getElementById("usageSummary").innerHTML = PROVIDERS.map(({ key, name }) => {
         const allAccounts = state.telemetry?.providers?.[key]?.accounts || [];
         if (isAll) {
           const activeById = new Map();
@@ -1138,10 +1168,44 @@
       select.onchange = () => renderTokenSummary(device, allDevices, isAll);
       const container = document.getElementById("tokenSummary");
 
-      const agents = [
-        { key: "antigravity", label: "Antigravity", color: "#6366f1" },
-        { key: "codex", label: "Codex", color: "#10b981" },
-      ];
+      const selectedAgentKeys = ALL_TOKEN_AGENTS
+        .map(a => a.key)
+        .filter(k => Array.isArray(state.tokenAgents) && state.tokenAgents.includes(k));
+      const effectiveAgentKeys = selectedAgentKeys.length > 0 ? selectedAgentKeys : ALL_TOKEN_AGENTS.map(a => a.key);
+      state.tokenAgents = effectiveAgentKeys;
+      const agents = ALL_TOKEN_AGENTS.filter(a => effectiveAgentKeys.includes(a.key));
+
+      const agentFiltersEl = document.getElementById("tokenAgentFilters");
+      if (agentFiltersEl) {
+        agentFiltersEl.innerHTML = ALL_TOKEN_AGENTS.map(a => {
+          const active = effectiveAgentKeys.includes(a.key);
+          return `<button type="button" class="btn sm token-agent-toggle ${active ? "active" : ""}" data-token-agent="${a.key}" aria-pressed="${active ? "true" : "false"}"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}</button>`;
+        }).join("");
+        agentFiltersEl.querySelectorAll("[data-token-agent]").forEach((btn) => {
+          btn.onclick = () => {
+            const key = btn.getAttribute("data-token-agent");
+            if (!key) return;
+            const current = Array.isArray(state.tokenAgents) ? state.tokenAgents : ALL_TOKEN_AGENTS.map(a => a.key);
+            let next;
+            if (current.includes(key)) {
+              if (current.length <= 1) {
+                showToast("至少保留一个软件");
+                return;
+              }
+              next = current.filter(k => k !== key);
+            } else {
+              next = ALL_TOKEN_AGENTS.map(a => a.key).filter(k => current.includes(k) || k === key);
+            }
+            state.tokenAgents = next;
+            if (state.modelFilter !== "all" && !next.includes(state.modelFilter)) {
+              state.modelFilter = "all";
+              state.modelExpanded = false;
+            }
+            try { localStorage.setItem(TOKEN_AGENTS_KEY, JSON.stringify(next)); } catch {}
+            renderTokenSummary(device, allDevices, isAll);
+          };
+        });
+      }
       const bucketKeys = ["inputTokens", "outputTokens", "thinkingTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"];
       const emptyTotals = () => Object.fromEntries(bucketKeys.map(k => [k, 0]));
       const addTotals = (dst, src) => {
@@ -1216,8 +1280,8 @@
 
       if (availableAgents.length === 0) {
         container.innerHTML = isAll
-          ? '<div class="muted">当前所有设备均未上报可用的本机会话 Token 用量（请升级客户端并启用状态上报）。</div>'
-          : '<div class="muted">该设备本机会话数据不可用（Antigravity、Codex 均不可用）。</div>';
+          ? `<div class="muted">当前所选软件（${esc(agents.map(a => a.label).join("、"))}）均无可用的本机会话 Token 用量（请升级客户端并启用状态上报）。</div>`
+          : `<div class="muted">该设备所选软件本机会话数据不可用（${esc(agents.map(a => a.label).join("、"))}）。</div>`;
         return;
       }
 
@@ -1325,7 +1389,7 @@
         ${chartHtml}
       </div>`;
 
-      const perAgentHtml = `<div class="token-agent-grid">${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
+      const perAgentHtml = `<div class="token-agent-grid"${agents.length === 1 ? ' style="grid-template-columns:1fr"' : ""}>${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
         <div class="row" style="justify-content:space-between">
           <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}${isAll && a.available ? ` <span class="muted" style="font-weight:500">(${a.reportingDevices}台)</span>` : ""}</span>
           <strong style="font-size:15px;font-variant-numeric:tabular-nums" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</strong>
@@ -1346,10 +1410,6 @@
         ${perDeviceRows.map(row => {
           const total = row.totals.totalTokens;
           const pct = combined.totalTokens > 0 ? (total / combined.totalTokens) * 100 : 0;
-          const agVal = row.byAgent.antigravity;
-          const cxVal = row.byAgent.codex;
-          const agPct = combined.totalTokens > 0 && agVal.available ? (agVal.totals.totalTokens / combined.totalTokens) * 100 : 0;
-          const cxPct = combined.totalTokens > 0 && cxVal.available ? (cxVal.totals.totalTokens / combined.totalTokens) * 100 : 0;
           return `<button type="button" class="usage-device-row" data-usage-dev="${esc(row.device.deviceId)}">
             <div class="usage-device-meta">
               <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700">
@@ -1363,12 +1423,17 @@
               </span>
             </div>
             ${row.available ? `<div class="usage-device-bar">
-              <div style="width:${agPct}%;background:#6366f1;height:100%"></div>
-              <div style="width:${cxPct}%;background:#10b981;height:100%"></div>
+              ${agents.map(a => {
+                const v = row.byAgent[a.key];
+                const segPct = combined.totalTokens > 0 && v?.available ? (v.totals.totalTokens / combined.totalTokens) * 100 : 0;
+                return `<div style="width:${segPct}%;background:${a.color};height:100%"></div>`;
+              }).join("")}
             </div>
             <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap">
-              <span>Antigravity：${agVal.available ? esc(compact(agVal.totals.totalTokens)) : "不可用"}</span>
-              <span>Codex：${cxVal.available ? esc(compact(cxVal.totals.totalTokens)) : "不可用"}</span>
+              ${agents.map(a => {
+                const v = row.byAgent[a.key];
+                return `<span>${esc(a.label)}：${v?.available ? esc(compact(v.totals.totalTokens)) : "不可用"}</span>`;
+              }).join("")}
             </div>` : ""}
           </button>`;
         }).join("")}
@@ -1438,7 +1503,8 @@
         if (devHasModel) modelDataDevices += 1;
       }
 
-      const activeModelFilter = ["all", "antigravity", "codex"].includes(state.modelFilter)
+      const allowedModelFilters = ["all", ...agents.map(a => a.key)];
+      const activeModelFilter = agents.length > 1 && allowedModelFilters.includes(state.modelFilter)
         ? state.modelFilter
         : "all";
       const allModelRows = Array.from(modelMap.values())
@@ -1456,11 +1522,12 @@
         });
 
       const filteredModelTotal = allModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
-      const modelFilterButtons = [
-        { key: "all", label: "全部模型" },
-        { key: "antigravity", label: "Antigravity" },
-        { key: "codex", label: "Codex" },
-      ].map(opt => `<button type="button" class="model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("");
+      const modelFilterButtons = agents.length > 1
+        ? [
+            { key: "all", label: "全部模型" },
+            ...agents.map(a => ({ key: a.key, label: a.label })),
+          ].map(opt => `<button type="button" class="model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("")
+        : "";
 
       const TOP_MODEL_LIMIT = 5;
       const hasOverflowModels = allModelRows.length > TOP_MODEL_LIMIT;
@@ -1603,7 +1670,7 @@
             ${modelHintParts.length ? `<span class="badge">${esc(modelHintParts.join(" · "))}</span>` : ""}
           </div>
           <div class="model-header-right">
-            <div class="model-filter-group" role="tablist" aria-label="模型平台筛选">${modelFilterButtons}</div>
+            ${modelFilterButtons ? `<div class="model-filter-group" role="tablist" aria-label="模型平台筛选">${modelFilterButtons}</div>` : ""}
             ${topScopeBadge}
           </div>
         </div>
