@@ -451,4 +451,21 @@ mod tests {
         std::env::remove_var(ENV_GCP_CLIENT_ID);
         std::env::remove_var(ENV_GCP_CLIENT_SECRET);
     }
+
+    #[test]
+    fn legacy_antigravity_enterprise_key_maps_to_standard_client() {
+        // Legacy accounts store oauth_client_key="antigravity_enterprise" with is_gcp_tos=false.
+        assert_eq!(
+            OAuthClient::client_key(Some("antigravity_enterprise")),
+            BUILTIN_STANDARD_CLIENT_KEY
+        );
+        assert_eq!(
+            OAuthClient::client_key(Some("enterprise")),
+            BUILTIN_GCP_CLIENT_KEY
+        );
+        assert_eq!(
+            OAuthClient::client_key(Some("antigravity_gcp")),
+            BUILTIN_GCP_CLIENT_KEY
+        );
+    }
 }

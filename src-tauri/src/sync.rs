@@ -1706,15 +1706,43 @@ pub fn spawn_telemetry_report_provider(provider: &'static str, snapshot: Value) 
     });
 }
 
+fn load_antigravity_quota_updated_at() -> HashMap<String, i64> {
+    am_core::storage::StorageManager::new()
+        .ok()
+        .and_then(|s| s.list_full_accounts().ok())
+        .map(|accounts| {
+            accounts
+                .into_iter()
+                .filter_map(|acc| {
+                    let ts = acc.quota.as_ref().and_then(|q| q.last_updated)?;
+                    (ts > 0).then_some((acc.id, ts))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn build_unified_provider_telemetry(
     accounts: &[crate::providers::UnifiedAccount],
     provider_prefix: &str,
 ) -> Value {
     let expiries = crate::subscription_expiry::load_all_subscription_expiries();
+    let ag_updated_at = if provider_prefix == "antigravity" {
+        load_antigravity_quota_updated_at()
+    } else {
+        HashMap::new()
+    };
     let now = Utc::now().timestamp();
     let list: Vec<Value> = accounts
         .iter()
         .map(|acc| {
+            let updated_at = if provider_prefix == "codex" {
+                crate::api::quota_cache::sample_time(&acc.id).unwrap_or(0)
+            } else if provider_prefix == "antigravity" {
+                ag_updated_at.get(&acc.id).copied().unwrap_or(0)
+            } else {
+                now
+            };
             json!({
                 "id": acc.id,
                 "name": acc.name,
@@ -1728,7 +1756,7 @@ pub fn build_unified_provider_telemetry(
                     .get(&format!("{provider_prefix}:{}", acc.id))
                     .cloned()
                     .or_else(|| acc.subscription_expires_at.clone()),
-                "updatedAt": if provider_prefix == "codex" { crate::api::quota_cache::sample_time(&acc.id).unwrap_or(0) } else { now },
+                "updatedAt": updated_at,
             })
         })
         .collect();

@@ -198,9 +198,11 @@ impl QuotaClient {
                     reason: "Subscription or active billing required (403)".to_string(),
                 };
             } else {
-                return QuotaFetchResult::NeedDisable {
-                    reason: "Google Account Forbidden (403)".to_string(),
+                let reason = match summarize_forbidden_body(&last_err_body) {
+                    Some(detail) => format!("Google Account Forbidden (403): {detail}"),
+                    None => "Google Account Forbidden (403)".to_string(),
                 };
+                return QuotaFetchResult::NeedDisable { reason };
             }
         }
 
@@ -432,6 +434,45 @@ impl QuotaClient {
     }
 }
 
+fn summarize_forbidden_body(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let summary = if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        let status = val
+            .get("error")
+            .and_then(|e| e.get("status"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let message = val
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (status, message) {
+            (Some(s), Some(m)) => format!("{s}: {m}"),
+            (Some(s), None) => s.to_string(),
+            (None, Some(m)) => m.to_string(),
+            (None, None) => return None,
+        }
+    } else {
+        trimmed.to_string()
+    };
+    let collapsed = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let truncated: String = collapsed.chars().take(180).collect();
+    if collapsed.chars().count() > 180 {
+        Some(format!("{truncated}..."))
+    } else {
+        Some(truncated)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +562,21 @@ mod tests {
         // 5h=93.62%, weekly=87.54%，真实可用瓶颈水位取较小值 87.54%
         assert!((merged.gemini_percentage.unwrap() - 87.54359).abs() < 0.01);
         assert!((merged.claude_percentage.unwrap() - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn summarize_forbidden_body_extracts_google_error_details() {
+        assert_eq!(summarize_forbidden_body("   "), None);
+        assert_eq!(
+            summarize_forbidden_body(
+                r#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Verify your account\n  to continue"}}"#
+            )
+            .as_deref(),
+            Some("PERMISSION_DENIED: Verify your account to continue")
+        );
+        let long_msg = "x".repeat(220);
+        let got = summarize_forbidden_body(&long_msg).unwrap();
+        assert!(got.ends_with("..."));
+        assert_eq!(got.chars().count(), 183);
     }
 }
