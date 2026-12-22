@@ -346,31 +346,212 @@
       padding-top: 14px;
       border-top: 1px solid var(--border);
       display: grid;
+      gap: 12px;
+    }
+    .model-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
       gap: 10px;
     }
-    .model-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-      gap: 10px;
+    .model-header-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
     }
-    .model-row {
-      padding: 11px 12px;
-      border-radius: 11px;
+    .model-filter-group {
+      display: inline-flex;
       border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
       background: var(--bg);
+    }
+    .model-filter-btn {
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--sub);
+      cursor: pointer;
+      transition: background .15s, color .15s;
+    }
+    .model-filter-btn + .model-filter-btn {
+      border-left: 1px solid var(--border);
+    }
+    .model-filter-btn:hover {
+      background: var(--muted);
+      color: var(--text);
+    }
+    .model-filter-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+    }
+    .model-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-size: 11.5px;
+      color: var(--sub);
+    }
+    .model-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .model-hbar-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg);
+      padding: 14px 16px 12px;
       display: grid;
-      gap: 7px;
+      gap: 10px;
+    }
+    .model-hbar-row,
+    .model-hbar-axis-row {
+      display: grid;
+      grid-template-columns: minmax(150px, 225px) minmax(0, 1fr) minmax(112px, 148px);
+      gap: 12px;
+      align-items: center;
+    }
+    .model-hbar-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+    }
+    .model-hbar-rank {
+      color: var(--sub);
+      font-variant-numeric: tabular-nums;
+      min-width: 18px;
+      flex-shrink: 0;
+      font-weight: 600;
     }
     .model-name {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 12px;
       font-weight: 700;
-      word-break: break-all;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .model-filter-btn.active {
-      background: var(--primary);
-      color: var(--primary-fg);
-      border-color: var(--primary);
+    .model-hbar-track {
+      position: relative;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--muted) 75%, transparent);
+    }
+    .model-hbar-gridline {
+      position: absolute;
+      top: -6px;
+      bottom: -6px;
+      width: 1px;
+      background: var(--border);
+      opacity: 0.7;
+      pointer-events: none;
+    }
+    .model-hbar-bar {
+      position: relative;
+      z-index: 1;
+      height: 18px;
+      display: flex;
+      border-radius: 4px;
+      overflow: hidden;
+      min-width: 2px;
+      transition: width .2s ease;
+    }
+    .model-hbar-seg {
+      height: 100%;
+    }
+    .model-hbar-value {
+      display: flex;
+      justify-content: flex-end;
+      align-items: baseline;
+      gap: 6px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .model-hbar-value strong {
+      font-weight: 700;
+      color: var(--text);
+    }
+    .model-hbar-value .pct {
+      font-size: 11px;
+      color: var(--sub);
+      min-width: 40px;
+      text-align: right;
+    }
+    .model-hbar-axis-row {
+      margin-top: 2px;
+      padding-top: 4px;
+    }
+    .model-hbar-axis {
+      position: relative;
+      height: 18px;
+      border-top: 1px solid var(--border);
+    }
+    .model-hbar-tick {
+      position: absolute;
+      top: 4px;
+      font-size: 10.5px;
+      color: var(--sub);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .model-hbar-tick::before {
+      content: "";
+      position: absolute;
+      top: -5px;
+      left: 50%;
+      width: 1px;
+      height: 4px;
+      background: var(--border);
+    }
+    .model-hbar-tick.is-start {
+      transform: none;
+    }
+    .model-hbar-tick.is-start::before {
+      left: 0;
+    }
+    .model-hbar-tick.is-mid {
+      transform: translateX(-50%);
+    }
+    .model-hbar-tick.is-end {
+      transform: translateX(-100%);
+    }
+    .model-hbar-tick.is-end::before {
+      left: auto;
+      right: 0;
+    }
+    .model-expand-btn {
+      width: 100%;
+      border: 1px dashed var(--border);
+      background: var(--muted);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 6px;
+      transition: background .15s, border-color .15s;
+    }
+    .model-expand-btn:hover {
+      background: color-mix(in srgb, var(--primary) 8%, var(--muted));
+      border-color: var(--sub);
     }
     .token-footnote {
       margin-top: 12px;
@@ -388,14 +569,29 @@
         grid-template-columns: 1fr;
       }
     }
-    @media (max-width: 600px) {
+    @media (max-width: 680px) {
       .container { padding: 14px 12px 28px; }
       .header-inner { padding: 10px 12px; }
       .card { padding: 13px; }
-      .usage-provider-grid,
-      .model-grid { grid-template-columns: 1fr; }
+      .usage-provider-grid { grid-template-columns: 1fr; }
       .inline-select { min-width: 0; }
       .token-hero-num { font-size: 24px; }
+      .model-hbar-card { padding: 12px; }
+      .model-hbar-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px 8px;
+      }
+      .model-hbar-track {
+        grid-column: 1 / -1;
+        order: 3;
+      }
+      .model-hbar-axis-row {
+        grid-template-columns: 1fr;
+        gap: 0;
+      }
+      .model-hbar-axis-spacer {
+        display: none;
+      }
     }
   </style>
 </head>
@@ -599,6 +795,7 @@
       usageDevice: ALL_DEVICES_KEY,
       tokenView: "stacked",
       modelFilter: "all",
+      modelExpanded: false,
       summary: null,
       telemetry: null,
       devicesData: null,
@@ -1231,70 +1428,155 @@
         { key: "all", label: "全部模型" },
         { key: "antigravity", label: "Antigravity" },
         { key: "codex", label: "Codex" },
-      ].map(opt => `<button type="button" class="btn sm model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("");
+      ].map(opt => `<button type="button" class="model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("");
+
+      const TOP_MODEL_LIMIT = 5;
+      const hasOverflowModels = allModelRows.length > TOP_MODEL_LIMIT;
+      const isExpandedModels = Boolean(state.modelExpanded) && hasOverflowModels;
+      const topModelRows = allModelRows.slice(0, TOP_MODEL_LIMIT);
+      const restModelRows = allModelRows.slice(TOP_MODEL_LIMIT);
+      const visibleModelRows = isExpandedModels ? allModelRows : topModelRows;
+      const topModelTotal = topModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
+      const restModelTotal = restModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
+      const topModelPct = filteredModelTotal > 0 ? (topModelTotal / filteredModelTotal) * 100 : 0;
+      const restModelPct = filteredModelTotal > 0 ? (restModelTotal / filteredModelTotal) * 100 : 0;
+
+      const hasCacheWrite = allModelRows.some(r => r.displayTotals.cacheWriteTokens > 0);
+      const tokenSegments = [
+        { key: "cacheReadTokens", label: "缓存读", color: "#047857" },
+        { key: "inputTokens", label: "输入", color: "#3b82f6" },
+        { key: "outputTokens", label: "输出", color: "#8b5cf6" },
+        { key: "thinkingTokens", label: "推理", color: "#f59e0b" },
+        ...(hasCacheWrite ? [{ key: "cacheWriteTokens", label: "缓存写", color: "#64748b" }] : []),
+      ];
+
+      const formatAxisTick = (val) => {
+        if (!val) return "0";
+        const trim = (s) => s.replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
+        if (val >= 1e8) return trim((val / 1e8).toFixed(2)) + "亿";
+        if (val >= 1e4) return trim((val / 1e4).toFixed(2)) + "万";
+        return Math.round(val).toLocaleString("zh-CN");
+      };
+
+      const computeHorizontalAxis = (maxVal) => {
+        if (!maxVal || maxVal <= 0) return { axisMax: 1, ticks: [0] };
+        const exp = Math.floor(Math.log10(maxVal));
+        const base = Math.pow(10, exp);
+        const candidates = [1, 2, 2.5, 5, 10].map(m => m * base / 10)
+          .concat([1, 2, 2.5, 5, 10].map(m => m * base));
+        const targetStep = maxVal / 4;
+        let step = candidates.find(c => c >= targetStep * 0.9) || candidates[candidates.length - 1];
+        // Prefer nice even steps yielding 4-5 ticks <= maxVal (e.g. 8.33亿 -> 0, 2亿, 4亿, 6亿, 8亿)
+        if (maxVal / step < 4) {
+          const smaller = [...candidates].reverse().find(c => c < step && maxVal / c >= 4 && maxVal / c <= 5.5);
+          if (smaller) step = smaller;
+        }
+        const ticks = [];
+        const maxTickCount = Math.floor((maxVal + step * 1e-9) / step);
+        for (let i = 0; i <= maxTickCount; i += 1) {
+          ticks.push(Number((i * step).toPrecision(12)));
+        }
+        const subStep = step / 4;
+        const axisMax = Math.max(maxVal, Math.ceil(maxVal / subStep) * subStep);
+        return { axisMax, ticks };
+      };
+
+      const peakRowTotal = visibleModelRows.reduce((m, r) => {
+        const tot = r.displayTotals;
+        const segSum = tokenSegments.reduce((s, seg) => s + (Number.isFinite(tot[seg.key]) ? tot[seg.key] : 0), 0);
+        return Math.max(m, tot.totalTokens, segSum);
+      }, 0);
+      const { axisMax, ticks } = computeHorizontalAxis(peakRowTotal);
+
+      const topScopeBadge = allModelRows.length === 0
+        ? ""
+        : hasOverflowModels
+          ? isExpandedModels
+            ? `<span class="badge">已展开全部 ${allModelRows.length} 个模型 (100%)</span>`
+            : `<span class="badge">默认显示 Top ${TOP_MODEL_LIMIT} (占总用量 ${topModelPct.toFixed(1)}%)</span>`
+          : `<span class="badge">共 ${allModelRows.length} 个模型</span>`;
+
+      const modelLegendHtml = allModelRows.length > 0
+        ? `<div class="model-legend">${tokenSegments.map(seg => `<span class="model-legend-item"><span class="token-dot" style="background:${seg.color}"></span><span>${seg.label}</span></span>`).join("")}</div>`
+        : "";
 
       const modelBodyHtml = modelDataDevices === 0
         ? `<div class="muted" style="padding:10px 0">${modelMissingDailyDevices > 0 ? "部分设备仅上报了 30 天模型汇总，请切换到「30天」查看或升级桌面端客户端以支持按天模型统计。" : "暂无模型分类数据（升级桌面端客户端并完成一次状态上报后自动展示）。"}</div>`
         : allModelRows.length === 0
           ? '<div class="muted" style="padding:10px 0">当前筛选条件下暂无模型用量</div>'
-          : allModelRows.map(row => {
-              const tot = row.displayTotals;
-              const pct = filteredModelTotal > 0 ? (tot.totalTokens / filteredModelTotal) * 100 : 0;
-              const agTot = row.byAgent.antigravity.totalTokens;
-              const cxTot = row.byAgent.codex.totalTokens;
-              const barAgPct = activeModelFilter === "codex"
-                ? 0
-                : activeModelFilter === "antigravity"
-                  ? pct
-                  : filteredModelTotal > 0 ? (agTot / filteredModelTotal) * 100 : 0;
-              const barCxPct = activeModelFilter === "antigravity"
-                ? 0
-                : activeModelFilter === "codex"
-                  ? pct
-                  : filteredModelTotal > 0 ? (cxTot / filteredModelTotal) * 100 : 0;
-              const agentBadges = row.agentsList.map(k => {
-                const meta = agents.find(a => a.key === k);
-                return `<span class="badge" style="gap:4px"><span class="token-dot" style="background:${meta?.color || "#94a3b8"}"></span>${esc(meta?.label || k)}</span>`;
-              }).join("");
-              return `<div class="model-row">
-                <div class="usage-device-meta">
-                  <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+          : `<div class="model-hbar-card" role="img" aria-label="模型分类横向堆叠条形图">
+              ${visibleModelRows.map((row, idx) => {
+                const tot = row.displayTotals;
+                const pct = filteredModelTotal > 0 ? (tot.totalTokens / filteredModelTotal) * 100 : 0;
+                const segSum = tokenSegments.reduce((s, seg) => s + (Number.isFinite(tot[seg.key]) ? tot[seg.key] : 0), 0);
+                const rowTotal = Math.max(tot.totalTokens, segSum);
+                const barWidthPct = axisMax > 0 && rowTotal > 0 ? Math.min(100, (rowTotal / axisMax) * 100) : 0;
+                const agentNames = row.agentsList.map(k => agents.find(a => a.key === k)?.label || k).join(" + ");
+                const rowTitleParts = [
+                  `${idx + 1}. ${row.model} (${agentNames}${isAll ? ` · ${row.deviceIds.size}台` : ""})`,
+                  `合计：${tot.totalTokens.toLocaleString("zh-CN")} (${pct.toFixed(1)}%)`,
+                  ...tokenSegments.map(seg => `${seg.label}：${(tot[seg.key] || 0).toLocaleString("zh-CN")}`),
+                ];
+                const gridHtml = ticks.map(t => {
+                  const leftPct = (t / axisMax) * 100;
+                  return `<span class="model-hbar-gridline" style="left:${leftPct}%"></span>`;
+                }).join("");
+                const segsHtml = rowTotal > 0
+                  ? tokenSegments.map(seg => {
+                      const val = Number.isFinite(tot[seg.key]) ? tot[seg.key] : 0;
+                      if (val <= 0) return "";
+                      const segPctOfRow = (val / rowTotal) * 100;
+                      return `<div class="model-hbar-seg" style="width:${segPctOfRow}%;background:${seg.color}" title="${esc(seg.label)}：${esc(compact(val))} (${segPctOfRow.toFixed(1)}%)"></div>`;
+                    }).join("")
+                  : "";
+                return `<div class="model-hbar-row" title="${esc(rowTitleParts.join("\n"))}">
+                  <div class="model-hbar-label">
+                    <span class="model-hbar-rank">${idx + 1}.</span>
                     <span class="model-name">${esc(row.model)}</span>
-                    ${agentBadges}
-                    ${isAll ? `<span class="badge">${row.deviceIds.size}台</span>` : ""}
-                  </span>
-                  <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
-                    <b title="${esc(tot.totalTokens.toLocaleString())}">${esc(compact(tot.totalTokens))}</b>
-                    <span class="muted">(${pct.toFixed(1)}%)</span>
-                  </span>
+                  </div>
+                  <div class="model-hbar-track">
+                    ${gridHtml}
+                    <div class="model-hbar-bar" style="width:${barWidthPct}%">${segsHtml}</div>
+                  </div>
+                  <div class="model-hbar-value">
+                    <strong>${esc(compact(tot.totalTokens))}</strong>
+                    <span class="pct">${pct.toFixed(1)}%</span>
+                  </div>
+                </div>`;
+              }).join("")}
+              <div class="model-hbar-axis-row" aria-hidden="true">
+                <div class="model-hbar-axis-spacer"></div>
+                <div class="model-hbar-axis">
+                  ${ticks.map((t, i) => {
+                    const leftPct = (t / axisMax) * 100;
+                    const alignCls = i === 0 ? "is-start" : leftPct >= 92 ? "is-end" : "is-mid";
+                    return `<span class="model-hbar-tick ${alignCls}" style="left:${leftPct}%">${esc(formatAxisTick(t))}</span>`;
+                  }).join("")}
                 </div>
-                <div class="usage-device-bar">
-                  <div style="width:${barAgPct}%;background:#6366f1;height:100%"></div>
-                  <div style="width:${barCxPct}%;background:#10b981;height:100%"></div>
-                </div>
-                <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap">
-                  <span title="${esc(tot.inputTokens.toLocaleString())}">输入 ${esc(compact(tot.inputTokens))}</span>
-                  <span title="${esc(tot.outputTokens.toLocaleString())}">输出 ${esc(compact(tot.outputTokens))}</span>
-                  <span title="${esc(tot.cacheReadTokens.toLocaleString())}">缓存读 ${esc(compact(tot.cacheReadTokens))}</span>
-                  <span title="${esc(tot.cacheWriteTokens.toLocaleString())}">缓存写 ${esc(compact(tot.cacheWriteTokens))}</span>
-                  <span title="${esc(tot.thinkingTokens.toLocaleString())}">推理 ${esc(compact(tot.thinkingTokens))}</span>
-                </div>
-              </div>`;
-            }).join("");
+                <div class="model-hbar-axis-spacer"></div>
+              </div>
+            </div>
+            ${hasOverflowModels ? `<button type="button" class="model-expand-btn" data-model-toggle-expand="1">${isExpandedModels
+              ? `收起其余 ${restModelRows.length} 个模型 (仅显示 Top ${TOP_MODEL_LIMIT}) ∧`
+              : `展开其余 ${restModelRows.length} 个模型 (共 ${allModelRows.length} 个) · 合计 ${esc(compact(restModelTotal))} (${restModelPct.toFixed(1)}%) ∨`}</button>` : ""}`;
 
       const modelHintParts = [];
-      if (isAll && modelDataDevices > 0) modelHintParts.push(`含 ${modelDataDevices}/${allDevices.length} 台设备`);
+      if (isAll && modelDataDevices > 0) modelHintParts.push(`含 ${modelDataDevices}/${allDevices.length} 设备`);
       if (allModelRows.length > 0) modelHintParts.push(`${allModelRows.length} 个模型`);
-      if (modelFallbackDevices > 0) modelHintParts.push(`含旧版30天口径`);
+      if (modelFallbackDevices > 0) modelHintParts.push("含旧版30天口径");
       const modelsSectionHtml = `<div class="model-list">
-        <div class="row" style="justify-content:space-between;gap:8px">
-          <div class="row" style="gap:6px">
-            <strong style="font-size:13px">模型分类汇总</strong>
+        <div class="model-header">
+          <div class="row" style="gap:8px">
+            <strong style="font-size:13.5px">模型分类汇总</strong>
             ${modelHintParts.length ? `<span class="badge">${esc(modelHintParts.join(" · "))}</span>` : ""}
           </div>
-          <div class="row" style="gap:4px">${modelFilterButtons}</div>
+          <div class="model-header-right">
+            <div class="model-filter-group" role="tablist" aria-label="模型平台筛选">${modelFilterButtons}</div>
+            ${topScopeBadge}
+          </div>
         </div>
-        ${modelDataDevices === 0 || allModelRows.length === 0 ? modelBodyHtml : `<div class="model-grid">${modelBodyHtml}</div>`}
+        ${modelLegendHtml}
+        ${modelBodyHtml}
       </div>`;
 
       const footnote = isAll
@@ -1318,6 +1600,13 @@
       container.querySelectorAll("[data-model-filter]").forEach((btn) => {
         btn.onclick = () => {
           state.modelFilter = btn.getAttribute("data-model-filter") || "all";
+          state.modelExpanded = false;
+          renderTokenSummary(device, allDevices, isAll);
+        };
+      });
+      container.querySelectorAll("[data-model-toggle-expand]").forEach((btn) => {
+        btn.onclick = () => {
+          state.modelExpanded = !state.modelExpanded;
           renderTokenSummary(device, allDevices, isAll);
         };
       });
