@@ -250,6 +250,54 @@
       color: var(--primary-fg);
       border-color: var(--primary);
     }
+    .usage-rollup-line {
+      font-size: 11px;
+      color: var(--sub);
+      margin-top: 2px;
+      margin-bottom: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .usage-device-list {
+      margin-top: 12px;
+      display: grid;
+      gap: 8px;
+    }
+    .usage-device-row {
+      display: grid;
+      gap: 6px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      color: var(--text);
+      font: inherit;
+      transition: border-color .15s, background .15s;
+    }
+    .usage-device-row:hover {
+      border-color: var(--sub);
+      background: var(--muted);
+    }
+    .usage-device-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      display: flex;
+    }
+    .usage-device-meta {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -322,12 +370,19 @@
       <!-- Tab 1: Overview -->
       <section id="tab-overview">
         <div class="card" style="margin-bottom:14px">
-          <div class="card-head"><div class="card-title">账号用量汇总</div><span class="muted">按设备查看当前账号</span></div>
-          <label class="muted" for="usageDevice">查看设备</label>
-          <select id="usageDevice" style="margin-left:8px"></select>
+          <div class="card-head">
+            <div class="card-title">账号用量汇总</div>
+            <span id="usageScopeHint" class="muted">汇总全部设备</span>
+          </div>
+          <div class="row" style="gap:8px;align-items:center">
+            <label class="muted" for="usageDevice" style="white-space:nowrap">查看范围</label>
+            <select id="usageDevice" style="max-width:280px"></select>
+          </div>
           <div id="usageSummary" class="grid provider-grid" style="margin-top:12px"></div>
-          <div class="card-head" style="margin-top:18px"><div class="card-title">本机会话 Token 用量</div>
-            <select id="tokenPeriod" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select></div>
+          <div class="card-head" style="margin-top:18px">
+            <div class="card-title" id="tokenSummaryTitle">全部设备会话 Token 总汇总</div>
+            <select id="tokenPeriod" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
+          </div>
           <div id="tokenSummary"></div>
         </div>
         <div class="card" style="margin-bottom:14px"><div class="card-title">Codex 自动协调</div><div class="muted" id="quotaCoord" style="margin-top:6px">正在读取协调状态…</div></div>
@@ -429,11 +484,13 @@
       { key: "cursor", name: "Cursor" },
     ];
 
+    const ALL_DEVICES_KEY = "__all__";
+
     let state = {
       token: localStorage.getItem(TOKEN_KEY) || "",
       activeTab: "overview",
       selectedDevice: "",
-      usageDevice: "",
+      usageDevice: ALL_DEVICES_KEY,
       tokenView: "stacked",
       summary: null,
       telemetry: null,
@@ -596,61 +653,154 @@
       });
     }
 
+    function renderAccountQuotaCard(key, account, displayName, deviceBadgesHtml = "") {
+      const quotas = account?.quotas || [];
+      const bars = quotas.map(q => {
+        const known = typeof q.remainingPct === "number" && Number.isFinite(q.remainingPct);
+        const pct = known ? Math.max(0, Math.min(100, q.remainingPct)) : null;
+        return `<div class="bar-wrap"><div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${known ? esc(pct) + "%" : "未知"}</span></div>
+          ${known ? `<div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${pct}%"></div></div>` : ""}
+          <div class="muted" style="font-size:10px">${esc(resetTime(q.resetAt))}</div></div>`;
+      }).join("");
+      const credit = key === "workbuddy" && account
+        ? account.unlimited ? "可用积分：不限量" : typeof account.availableCredits === "number"
+          ? "可用积分：" + account.availableCredits + (account.expiring7dCredits > 0 ? " · 7天临期 " + account.expiring7dCredits : "") : ""
+        : "";
+      const onDemand = key === "cursor" && account && typeof account.onDemandUsed === "number"
+        ? "按量已用：$" + account.onDemandUsed.toFixed(2).replace(/\.00$/, "")
+        : "";
+      const updated = account?.updatedAt ? "额度更新于 " + relTime(account.updatedAt) : "额度时间未知";
+      return `<div class="acc-item">
+        <div class="acc-name">${esc(displayName)}</div>
+        <div class="row" style="gap:4px;margin-top:3px">
+          ${deviceBadgesHtml}
+          ${account?.planType ? `<span class="badge">${esc(account.planType)}</span>` : ""}
+          ${account?.subscriptionExpiresAt ? `<span class="badge">到期 ${esc(account.subscriptionExpiresAt.slice(0, 10))}</span>` : ""}
+        </div>
+        ${credit ? `<div class="muted" style="margin-top:4px">${esc(credit)}</div>` : ""}
+        ${onDemand ? `<div class="muted" style="margin-top:4px">${esc(onDemand)}</div>` : ""}
+        ${bars || (credit || onDemand ? "" : '<div class="muted">暂无额度数据</div>')}
+        <div class="muted">${esc(updated)}${account?.status === "cached" || account?.status === "error" ? " · 缓存或采集异常" : ""}</div>
+      </div>`;
+    }
+
     function renderUsageSummary() {
       const select = document.getElementById("usageDevice");
+      const scopeHint = document.getElementById("usageScopeHint");
       const devices = state.devicesData?.devices || [];
-      if (!devices.some(d => d.deviceId === state.usageDevice)) {
-        state.usageDevice = devices.find(d => d.online)?.deviceId || devices[0]?.deviceId || "";
+      if (state.usageDevice !== ALL_DEVICES_KEY && !devices.some(d => d.deviceId === state.usageDevice)) {
+        state.usageDevice = ALL_DEVICES_KEY;
       }
-      select.innerHTML = devices.length
-        ? devices.map(d => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)}${d.online ? "" : "（离线）"}</option>`).join("")
-        : '<option value="">暂无设备</option>';
+      const onlineCount = devices.filter(d => d.online).length;
+      const options = [
+        `<option value="${ALL_DEVICES_KEY}">全部设备总汇总（${onlineCount}/${devices.length} 在线）</option>`,
+        ...devices.map(d => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)}${d.online ? "" : "（离线）"}</option>`),
+      ];
+      select.innerHTML = options.join("");
       select.value = state.usageDevice;
       select.onchange = () => { state.usageDevice = select.value; renderUsageSummary(); };
-      const device = devices.find(d => d.deviceId === state.usageDevice);
+
+      const isAll = state.usageDevice === ALL_DEVICES_KEY;
+      const device = isAll ? null : devices.find(d => d.deviceId === state.usageDevice);
+      if (scopeHint) {
+        scopeHint.textContent = isAll
+          ? `已汇总 ${devices.length} 台设备（在线 ${onlineCount}）`
+          : `仅查看 ${device?.deviceName || "单设备"}`;
+      }
+
       document.getElementById("usageSummary").innerHTML = PROVIDERS.map(({ key, name }) => {
+        const allAccounts = state.telemetry?.providers?.[key]?.accounts || [];
+        if (isAll) {
+          const activeById = new Map();
+          const activeDeviceIds = new Set();
+          for (const d of devices) {
+            const list = d.activeAccounts?.[key]?.accounts || [];
+            for (const identity of list) {
+              if (!identity?.id) continue;
+              activeDeviceIds.add(d.deviceId);
+              if (!activeById.has(identity.id)) {
+                activeById.set(identity.id, { identity, devices: [] });
+              }
+              const entry = activeById.get(identity.id);
+              if (!entry.devices.some(x => x.deviceId === d.deviceId)) {
+                entry.devices.push(d);
+              }
+            }
+          }
+
+          let lowestPct = null;
+          let wbCredits = 0;
+          let wbExpiring = 0;
+          let wbUnlimited = 0;
+          let cursorOnDemand = 0;
+          for (const acc of allAccounts) {
+            if (typeof acc.bottleneckPct === "number" && Number.isFinite(acc.bottleneckPct)) {
+              lowestPct = lowestPct === null ? acc.bottleneckPct : Math.min(lowestPct, acc.bottleneckPct);
+            }
+            if (key === "workbuddy") {
+              if (acc.unlimited) wbUnlimited += 1;
+              if (typeof acc.availableCredits === "number" && Number.isFinite(acc.availableCredits)) wbCredits += acc.availableCredits;
+              if (typeof acc.expiring7dCredits === "number" && Number.isFinite(acc.expiring7dCredits)) wbExpiring += acc.expiring7dCredits;
+            }
+            if (key === "cursor" && typeof acc.onDemandUsed === "number" && Number.isFinite(acc.onDemandUsed)) {
+              cursorOnDemand += acc.onDemandUsed;
+            }
+          }
+
+          const rollupParts = [`共 ${allAccounts.length} 个账号`, `${activeDeviceIds.size} 台设备使用中`];
+          if (lowestPct !== null) rollupParts.push(`最低 ${Math.round(lowestPct)}%`);
+          if (key === "workbuddy" && allAccounts.length > 0) {
+            const fmtCredit = Number.isInteger(wbCredits) ? wbCredits.toLocaleString("zh-CN") : wbCredits.toFixed(1);
+            rollupParts.push(`总积分 ${fmtCredit}${wbUnlimited > 0 ? ` + ${wbUnlimited}个不限量` : ""}`);
+            if (wbExpiring > 0) rollupParts.push(`7天临期 ${wbExpiring}`);
+          }
+          if (key === "cursor" && cursorOnDemand > 0) {
+            rollupParts.push(`按量已用 $${cursorOnDemand.toFixed(2).replace(/\.00$/, "")}`);
+          }
+
+          const rows = Array.from(activeById.values()).map(({ identity, devices: usingDevs }) => {
+            const account = allAccounts.find(a => a.id === identity.id);
+            const badges = usingDevs
+              .map(d => `<span class="badge ${d.online ? "ok" : ""}">${esc(d.deviceName)}${d.online ? "" : " · 离线"}</span>`)
+              .join("");
+            return renderAccountQuotaCard(key, account, identity.name || identity.email || identity.id, badges);
+          }).join("");
+
+          const empty = devices.length === 0
+            ? "暂无设备"
+            : allAccounts.length === 0
+              ? "暂无已上报账号"
+              : "各设备暂未上报当前激活账号";
+          return `<div class="acc-item">
+            <div class="card-title">${esc(name)}</div>
+            <div class="usage-rollup-line">${rollupParts.map(t => `<span class="badge">${esc(t)}</span>`).join("")}</div>
+            ${rows || `<div class="muted" style="padding:12px 0">${esc(empty)}</div>`}
+          </div>`;
+        }
+
         const reported = device?.activeAccounts?.[key];
         const active = reported?.accounts || [];
-        const allAccounts = state.telemetry?.providers?.[key]?.accounts || [];
         const rows = active.map(identity => {
           const account = allAccounts.find(a => a.id === identity.id);
-          const quotas = account?.quotas || [];
-          const bars = quotas.map(q => {
-            const known = typeof q.remainingPct === "number" && Number.isFinite(q.remainingPct);
-            const pct = known ? Math.max(0, Math.min(100, q.remainingPct)) : null;
-            return `<div class="bar-wrap"><div class="bar-meta"><span>${esc(q.label || q.id)}</span><span>${known ? esc(pct) + "%" : "未知"}</span></div>
-              ${known ? `<div class="bar-bg"><div class="bar-fill ${barTone(pct)}" style="width:${pct}%"></div></div>` : ""}
-              <div class="muted" style="font-size:10px">${esc(resetTime(q.resetAt))}</div></div>`;
-          }).join("");
-          const credit = key === "workbuddy" && account
-            ? account.unlimited ? "可用积分：不限量" : typeof account.availableCredits === "number"
-              ? "可用积分：" + account.availableCredits : ""
-            : "";
-          const updated = account?.updatedAt ? "额度更新于 " + relTime(account.updatedAt) : "额度时间未知";
-          return `<div class="acc-item"><div class="acc-name">${esc(identity.name || identity.email || identity.id)}</div>
-            ${account?.planType ? `<span class="badge">${esc(account.planType)}</span>` : ""}
-            ${account?.subscriptionExpiresAt ? `<span class="badge">到期 ${esc(account.subscriptionExpiresAt.slice(0,10))}</span>` : ""}
-            ${credit ? `<div class="muted">${esc(credit)}</div>` : ""}
-            ${bars || (credit ? "" : '<div class="muted">暂无额度数据</div>')}
-            <div class="muted">${esc(updated)}${account?.status === "cached" || account?.status === "error" ? " · 缓存或采集异常" : ""}</div></div>`;
+          return renderAccountQuotaCard(key, account, identity.name || identity.email || identity.id);
         }).join("");
         const empty = !device ? "暂无设备" : !reported ? "该设备尚未上报当前账号" : "该设备未上报激活账号";
         const stamp = reported?.updatedAt ? "账号状态上报于 " + relTime(reported.updatedAt) : "";
         return `<div class="acc-item"><div class="card-title">${esc(name)}</div><div class="muted">${esc(stamp)}</div>
           ${rows || `<div class="muted" style="padding:12px 0">${esc(empty)}</div>`}</div>`;
       }).join("");
-      renderTokenSummary(device);
+
+      renderTokenSummary(isAll ? null : device, devices, isAll);
     }
 
-    function renderTokenSummary(device) {
+    function renderTokenSummary(device, allDevices = [], isAll = false) {
       const select = document.getElementById("tokenPeriod");
-      select.onchange = () => renderTokenSummary(device);
-      const container = document.getElementById("tokenSummary");
-      const reports = device?.tokenUsage;
-      if (!reports) {
-        container.innerHTML = '<div class="muted">该设备尚未上报本机会话用量，请升级客户端并启用状态上报。</div>';
-        return;
+      const titleEl = document.getElementById("tokenSummaryTitle");
+      if (titleEl) {
+        titleEl.textContent = isAll ? "全部设备会话 Token 总汇总" : "本机会话 Token 用量";
       }
+      select.onchange = () => renderTokenSummary(device, allDevices, isAll);
+      const container = document.getElementById("tokenSummary");
 
       const agents = [
         { key: "antigravity", label: "Antigravity", color: "#6366f1" },
@@ -661,34 +811,77 @@
       const addTotals = (dst, src) => {
         for (const k of bucketKeys) dst[k] += Number.isFinite(src?.[k]) ? src[k] : 0;
       };
+      const compact = n => Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(n);
 
       const days = Number(select.value);
       const date = new Date();
-      const dates = Array.from({length: days}, (_, index) => {
+      const dates = Array.from({ length: days }, (_, index) => {
         const d = new Date(date.getFullYear(), date.getMonth(), date.getDate() - days + index + 1);
-        return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+        return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
       });
 
+      const targetDevices = isAll ? allDevices : (device ? [device] : []);
+      if (targetDevices.length === 0) {
+        container.innerHTML = '<div class="muted">暂无设备上报本机会话用量。</div>';
+        return;
+      }
+
       const perAgent = agents.map(agent => {
-        const report = reports[agent.key];
-        const available = report?.available === true;
         const totals = emptyTotals();
-        const dailyValues = dates.map(day => {
-          if (!available) return 0;
-          const point = report.daily?.find(item => item.date === day);
-          if (!point?.totals) return 0;
-          addTotals(totals, point.totals);
-          return Number.isFinite(point.totals.totalTokens) ? point.totals.totalTokens : 0;
-        });
-        return { ...agent, available, totals, dailyValues };
+        const dailyValues = new Array(dates.length).fill(0);
+        let reportingDevices = 0;
+        for (const dev of targetDevices) {
+          const report = dev?.tokenUsage?.[agent.key];
+          if (report?.available !== true) continue;
+          reportingDevices += 1;
+          dates.forEach((day, idx) => {
+            const point = report.daily?.find(item => item.date === day);
+            if (!point?.totals) return;
+            addTotals(totals, point.totals);
+            dailyValues[idx] += Number.isFinite(point.totals.totalTokens) ? point.totals.totalTokens : 0;
+          });
+        }
+        return { ...agent, available: reportingDevices > 0, reportingDevices, totals, dailyValues };
       });
+
+      const perDeviceRows = isAll ? allDevices.map(dev => {
+        const totals = emptyTotals();
+        const byAgent = {};
+        let available = false;
+        for (const agent of agents) {
+          const report = dev?.tokenUsage?.[agent.key];
+          const agentTotals = emptyTotals();
+          const agentOk = report?.available === true;
+          if (agentOk) {
+            available = true;
+            for (const day of dates) {
+              const point = report.daily?.find(item => item.date === day);
+              if (!point?.totals) continue;
+              addTotals(agentTotals, point.totals);
+              addTotals(totals, point.totals);
+            }
+          }
+          byAgent[agent.key] = { available: agentOk, totals: agentTotals };
+        }
+        return { device: dev, reported: Boolean(dev?.tokenUsage), available, totals, byAgent };
+      }).sort((a, b) => {
+        if (a.available !== b.available) return a.available ? -1 : 1;
+        if (b.totals.totalTokens !== a.totals.totalTokens) return b.totals.totalTokens - a.totals.totalTokens;
+        return String(a.device.deviceName || "").localeCompare(String(b.device.deviceName || ""), "zh-CN");
+      }) : [];
 
       const availableAgents = perAgent.filter(a => a.available);
       const missingAgents = perAgent.filter(a => !a.available);
-      const compact = n => Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(n);
+
+      if (!isAll && !device?.tokenUsage) {
+        container.innerHTML = '<div class="muted">该设备尚未上报本机会话用量，请升级客户端并启用状态上报。</div>';
+        return;
+      }
 
       if (availableAgents.length === 0) {
-        container.innerHTML = '<div class="muted">该设备本机会话数据不可用（Antigravity、Codex 均不可用）。</div>';
+        container.innerHTML = isAll
+          ? '<div class="muted">当前所有设备均未上报可用的本机会话 Token 用量（请升级客户端并启用状态上报）。</div>'
+          : '<div class="muted">该设备本机会话数据不可用（Antigravity、Codex 均不可用）。</div>';
         return;
       }
 
@@ -697,6 +890,13 @@
       const inclusionText = missingAgents.length === 0
         ? availableAgents.map(a => a.label).join(" + ")
         : "仅含 " + availableAgents.map(a => a.label).join(" + ") + " · " + missingAgents.map(a => a.label).join("、") + " 不可用";
+      const reportingDeviceCount = isAll ? perDeviceRows.filter(r => r.available).length : 1;
+      const unreportedNames = isAll
+        ? perDeviceRows.filter(r => !r.available).map(r => r.device.deviceName)
+        : [];
+      const scopeBadge = isAll
+        ? `<span class="badge ${reportingDeviceCount === allDevices.length ? "ok" : "warn"}">汇总 ${reportingDeviceCount}/${allDevices.length} 台设备</span>`
+        : "";
 
       const stacked = state.tokenView !== "grouped";
       const dayRows = dates.map((day, i) => {
@@ -719,9 +919,10 @@
       }).join("");
 
       const legendHtml = `<div class="row" style="justify-content:space-between;gap:10px">
-        <div class="row" style="gap:12px;font-size:12px;font-variant-numeric:tabular-nums">
-          <span class="badge" style="color:var(--text);font-weight:700" title="${esc(combined.totalTokens.toLocaleString())}">合计 ${esc(compact(combined.totalTokens))}</span>
-          ${perAgent.map(a => `<span style="display:inline-flex;align-items:center;gap:5px;color:var(--sub)"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} <b style="color:var(--text)" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</b></span>`).join("")}
+        <div class="row" style="gap:10px;font-size:12px;font-variant-numeric:tabular-nums">
+          <span class="badge" style="color:var(--text);font-weight:700" title="${esc(combined.totalTokens.toLocaleString())}">${isAll ? "总计" : "合计"} ${esc(compact(combined.totalTokens))}</span>
+          ${scopeBadge}
+          ${perAgent.map(a => `<span style="display:inline-flex;align-items:center;gap:5px;color:var(--sub)"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} <b style="color:var(--text)" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</b>${isAll && a.available ? `<span style="font-size:10px">(${a.reportingDevices}台)</span>` : ""}</span>`).join("")}
         </div>
         <div class="row" style="gap:4px">
           <button type="button" class="btn sm token-mode-btn ${stacked ? "active" : ""}" data-token-view="stacked">堆叠汇总</button>
@@ -764,7 +965,7 @@
       const combinedCardHtml = `<div class="token-summary-box">
         <div class="row" style="justify-content:space-between;align-items:baseline">
           <div class="row" style="gap:8px">
-            <strong style="font-size:13px">合计（汇总）</strong>
+            <strong style="font-size:13px">${isAll ? "全部设备总汇总" : "合计（汇总）"}</strong>
             <span class="badge">${esc(inclusionText)}</span>
           </div>
           <div class="row" style="gap:10px;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums">${shareLabels}</div>
@@ -782,7 +983,7 @@
 
       const perAgentHtml = `<div class="token-agent-grid">${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
         <div class="row" style="justify-content:space-between">
-          <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}${isAll && a.available ? ` <span class="muted" style="font-weight:500">(${a.reportingDevices}台)</span>` : ""}</span>
           <strong style="font-size:15px;font-variant-numeric:tabular-nums" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</strong>
         </div>
         ${a.available ? `<dl class="token-breakdown">
@@ -790,16 +991,62 @@
           <div><dt>输出</dt><dd title="${esc(a.totals.outputTokens.toLocaleString())}">${esc(compact(a.totals.outputTokens))}</dd></div>
           <div><dt>缓存读取</dt><dd title="${esc(a.totals.cacheReadTokens.toLocaleString())}">${esc(compact(a.totals.cacheReadTokens))}</dd></div>
           <div><dt>推理</dt><dd title="${esc(a.totals.thinkingTokens.toLocaleString())}">${esc(compact(a.totals.thinkingTokens))}</dd></div>
-        </dl>` : '<div class="muted" style="margin-top:8px">本机数据不可用</div>'}
+        </dl>` : `<div class="muted" style="margin-top:8px">${isAll ? "暂无设备上报" : "本机数据不可用"}</div>`}
       </div>`).join("")}</div>`;
 
-      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml +
-        '<div class="muted" style="margin-top:8px">紫色 Antigravity · 绿色 Codex · 各设备分别统计，不跨设备相加</div>';
+      const perDeviceHtml = isAll ? `<div class="usage-device-list">
+        <div class="row" style="justify-content:space-between">
+          <strong style="font-size:12px">各设备 Token 用量明细</strong>
+          <span class="muted" style="font-size:11px">点击设备可切换为单设备视图</span>
+        </div>
+        ${perDeviceRows.map(row => {
+          const total = row.totals.totalTokens;
+          const pct = combined.totalTokens > 0 ? (total / combined.totalTokens) * 100 : 0;
+          const agVal = row.byAgent.antigravity;
+          const cxVal = row.byAgent.codex;
+          const agPct = combined.totalTokens > 0 && agVal.available ? (agVal.totals.totalTokens / combined.totalTokens) * 100 : 0;
+          const cxPct = combined.totalTokens > 0 && cxVal.available ? (cxVal.totals.totalTokens / combined.totalTokens) * 100 : 0;
+          return `<button type="button" class="usage-device-row" data-usage-dev="${esc(row.device.deviceId)}">
+            <div class="usage-device-meta">
+              <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700">
+                <span class="dot ${row.device.online ? "ok" : ""}"></span>
+                <span>${esc(row.device.deviceName)}</span>
+                ${row.device.online ? "" : '<span class="badge">离线</span>'}
+                ${!row.available ? `<span class="badge warn">${row.reported ? "数据不可用" : "未上报"}</span>` : ""}
+              </span>
+              <span style="font-variant-numeric:tabular-nums">
+                ${row.available ? `<b title="${esc(total.toLocaleString())}">${esc(compact(total))}</b> <span class="muted">(${pct.toFixed(1)}%)</span>` : '<span class="muted">--</span>'}
+              </span>
+            </div>
+            ${row.available ? `<div class="usage-device-bar">
+              <div style="width:${agPct}%;background:#6366f1;height:100%"></div>
+              <div style="width:${cxPct}%;background:#10b981;height:100%"></div>
+            </div>
+            <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap">
+              <span>Antigravity：${agVal.available ? esc(compact(agVal.totals.totalTokens)) : "不可用"}</span>
+              <span>Codex：${cxVal.available ? esc(compact(cxVal.totals.totalTokens)) : "不可用"}</span>
+            </div>` : ""}
+          </button>`;
+        }).join("")}
+      </div>` : "";
+
+      const footnote = isAll
+        ? `紫色 Antigravity · 绿色 Codex · 已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
+        : "紫色 Antigravity · 绿色 Codex · 当前仅查看单设备，切回「全部设备总汇总」可查看总用量";
+
+      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml + perDeviceHtml +
+        `<div class="muted" style="margin-top:8px">${footnote}</div>`;
 
       container.querySelectorAll("[data-token-view]").forEach((btn) => {
         btn.onclick = () => {
           state.tokenView = btn.getAttribute("data-token-view") || "stacked";
-          renderTokenSummary(device);
+          renderTokenSummary(device, allDevices, isAll);
+        };
+      });
+      container.querySelectorAll("[data-usage-dev]").forEach((btn) => {
+        btn.onclick = () => {
+          state.usageDevice = btn.getAttribute("data-usage-dev") || ALL_DEVICES_KEY;
+          renderUsageSummary();
         };
       });
     }
@@ -965,6 +1212,7 @@
       const base = location.origin;
       document.getElementById("haEndpoints").textContent = [
         `汇总 JSON:     ${base}/api/v1/ha/summary`,
+        `全设备用量汇总: ${base}/api/v1/usage/summary?days=7`,
         `传感器列表:    ${base}/api/v1/ha/sensors`,
         `单平台详情:    ${base}/api/v1/providers/codex  (codex | antigravity | workbuddy | copilot | cursor)`,
         `远程控制指令:  POST ${base}/api/v1/coord/command`,

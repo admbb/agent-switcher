@@ -550,3 +550,173 @@ test("Codex coordination serializes same-account claims, shares samples and back
     await ctx.close();
   }
 });
+
+test("all-devices usage summary aggregates providers and token usage across devices", async () => {
+  const ctx = await startTestServer();
+  const writeHeaders = {
+    Authorization: "Bearer test-secret-token-123",
+    "Content-Type": "application/json",
+  };
+  const readHeaders = { Authorization: "Bearer readonly-ha-token-456" };
+  const now = new Date();
+  const dayKey = (offsetDays) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0"),
+    ].join("-");
+  };
+  const today = dayKey(0);
+  const yesterday = dayKey(-1);
+  const makeTotals = (input, output, thinking = 0, cacheRead = 0, cacheWrite = 0) => ({
+    inputTokens: input,
+    outputTokens: output,
+    thinkingTokens: thinking,
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: cacheWrite,
+    totalTokens: input + output + thinking + cacheRead + cacheWrite,
+  });
+
+  try {
+    // Unauthorized must fail with 401
+    assert.equal((await fetch(`${ctx.baseUrl}/api/v1/usage/summary`)).status, 401);
+
+    // Device A: Codex + Antigravity, active codex acct-1, workbuddy credits
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        deviceId: "pc-a",
+        deviceName: "Work-PC",
+        providers: {
+          codex: {
+            accounts: [
+              { id: "acct-1", name: "Alice", isActive: true, bottleneckPct: 40 },
+              { id: "acct-2", name: "Bob", isActive: false, bottleneckPct: 80 },
+            ],
+          },
+          workbuddy: {
+            accounts: [
+              { id: "wb-1", name: "WB-1", isActive: true, availableCredits: 300, expiring7dCredits: 50 },
+              { id: "wb-u", name: "WB-U", isActive: false, unlimited: true },
+            ],
+          },
+          cursor: {
+            accounts: [
+              { id: "cur-1", name: "Cur-1", isActive: true, bottleneckPct: 55, onDemandUsed: 2.25 },
+            ],
+          },
+        },
+        tokenUsage: {
+          codex: {
+            available: true,
+            daily: [
+              { date: yesterday, totals: makeTotals(100, 20, 5, 10, 0) },
+              { date: today, totals: makeTotals(200, 40, 10, 20, 0) },
+            ],
+          },
+          antigravity: {
+            available: true,
+            daily: [{ date: today, totals: makeTotals(50, 10, 0, 0, 5) }],
+          },
+        },
+      }),
+    });
+
+    // Device B: same active codex acct-1 (must deduplicate), only Codex token usage, Antigravity unavailable
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        deviceId: "pc-b",
+        deviceName: "Laptop",
+        providers: {
+          codex: {
+            accounts: [{ id: "acct-1", name: "Alice", isActive: true, bottleneckPct: 40 }],
+          },
+          cursor: {
+            accounts: [{ id: "cur-2", name: "Cur-2", isActive: false, bottleneckPct: 90, onDemandUsed: 0.75 }],
+          },
+        },
+        tokenUsage: {
+          codex: {
+            available: true,
+            daily: [{ date: today, totals: makeTotals(300, 50, 0, 30, 0) }],
+          },
+          antigravity: {
+            available: false,
+            daily: [{ date: today, totals: makeTotals(999, 999) }],
+          },
+        },
+      }),
+    });
+
+    // Device C: no tokenUsage reported at all
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        deviceId: "pc-c",
+        deviceName: "Mini-PC",
+        providers: {},
+      }),
+    });
+
+    // Read-only token can fetch /api/v1/usage/summary
+    const res7 = await fetch(`${ctx.baseUrl}/api/v1/usage/summary?days=7`, { headers: readHeaders });
+    assert.equal(res7.status, 200);
+    const summary7 = await res7.json();
+
+    assert.equal(summary7.ok, true);
+    assert.equal(summary7.days, 7);
+    assert.equal(summary7.deviceCount, 3);
+    assert.equal(summary7.reportingDevices, 2);
+
+    // Provider rollups and active-account deduplication across devices
+    assert.equal(summary7.providers.codex.accountCount, 2);
+    assert.equal(summary7.providers.codex.activeAccountCount, 1);
+    assert.equal(summary7.providers.codex.activeDeviceCount, 2);
+    assert.equal(summary7.providers.codex.lowestBottleneckPct, 40);
+    assert.deepEqual(
+      summary7.providers.codex.activeAccounts[0].devices.map((d) => d.deviceId).sort(),
+      ["pc-a", "pc-b"]
+    );
+    assert.equal(summary7.providers.workbuddy.availableCredits, 300);
+    assert.equal(summary7.providers.workbuddy.expiring7dCredits, 50);
+    assert.equal(summary7.providers.workbuddy.unlimitedCount, 1);
+    assert.equal(summary7.providers.cursor.onDemandUsed, 3);
+
+    // Token totals exclude unavailable antigravity on pc-b (999+999)
+    // Codex 7d: (135 + 270) + 380 = 785; Antigravity 7d: 65; Combined: 850
+    assert.equal(summary7.tokenUsage.agents.codex.reportingDevices, 2);
+    assert.equal(summary7.tokenUsage.agents.codex.totals.totalTokens, 785);
+    assert.equal(summary7.tokenUsage.agents.antigravity.reportingDevices, 1);
+    assert.equal(summary7.tokenUsage.agents.antigravity.totals.totalTokens, 65);
+    assert.equal(summary7.tokenUsage.totals.totalTokens, 850);
+
+    // Per-device breakdown sorted descending (pc-a: 470, pc-b: 380, pc-c: unavailable)
+    assert.deepEqual(
+      summary7.tokenUsage.devices.map((d) => [d.deviceId, d.available, d.totals.totalTokens]),
+      [
+        ["pc-a", true, 470],
+        ["pc-b", true, 380],
+        ["pc-c", false, 0],
+      ]
+    );
+
+    // days=1 only sums today: Codex 270 + 380 = 650, Antigravity 65, Combined 715
+    const res1 = await fetch(`${ctx.baseUrl}/api/v1/usage/summary?days=1`, { headers: readHeaders });
+    const summary1 = await res1.json();
+    assert.equal(summary1.tokenUsage.totals.totalTokens, 715);
+    assert.equal(summary1.tokenUsage.agents.codex.totals.totalTokens, 650);
+
+    // Web UI includes the all-devices summary selector
+    const webHtml = await (await fetch(`${ctx.baseUrl}/`)).text();
+    assert.ok(webHtml.includes("ALL_DEVICES_KEY"));
+    assert.ok(webHtml.includes("全部设备总汇总"));
+    assert.ok(webHtml.includes("各设备 Token 用量明细"));
+  } finally {
+    await ctx.close();
+  }
+});

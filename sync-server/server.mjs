@@ -327,6 +327,227 @@ function findQuotaPct(providerSnap, patterns) {
   return null;
 }
 
+const TOKEN_BUCKET_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "thinkingTokens",
+  "cacheReadTokens",
+  "cacheWriteTokens",
+  "totalTokens",
+];
+
+function emptyTokenTotals() {
+  return {
+    inputTokens: 0,
+    outputTokens: 0,
+    thinkingTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+  };
+}
+
+function addTokenTotals(target, source) {
+  for (const key of TOKEN_BUCKET_KEYS) {
+    const val = source?.[key];
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      target[key] += val;
+    }
+  }
+}
+
+function buildRecentDateKeys(days, nowMs = Date.now()) {
+  const count = Math.max(1, Math.min(31, Number.isFinite(days) ? Math.trunc(days) : 7));
+  const now = new Date(nowMs);
+  return Array.from({ length: count }, (_, index) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - count + index + 1);
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0"),
+    ].join("-");
+  });
+}
+
+function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 90 } = {}) {
+  const now = nowSec();
+  const safeDays = Math.max(1, Math.min(31, Number.isFinite(days) ? Math.trunc(days) : 7));
+  const dates = buildRecentDateKeys(safeDays);
+  const dateSet = new Set(dates);
+
+  const devicesMap = telemetry.devices || {};
+  const deviceEntries = Object.entries(devicesMap).map(([deviceId, d]) => ({
+    deviceId,
+    deviceName: d.deviceName || deviceId,
+    lastSeenAt: d.lastSeenAt || null,
+    online: now - (d.lastSeenAt || 0) <= onlineWindowSecs,
+    activeAccounts: d.activeAccounts || {},
+    tokenUsage: d.tokenUsage || null,
+  }));
+  deviceEntries.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+
+  const providers = {};
+  for (const key of SUPPORTED_PROVIDERS) {
+    const accounts = Array.isArray(telemetry.providers?.[key]?.accounts)
+      ? telemetry.providers[key].accounts
+      : [];
+    const activeByAccountId = new Map();
+    const activeDeviceIds = new Set();
+
+    for (const dev of deviceEntries) {
+      const list = dev.activeAccounts?.[key]?.accounts;
+      if (!Array.isArray(list)) continue;
+      for (const identity of list) {
+        if (!identity?.id) continue;
+        activeDeviceIds.add(dev.deviceId);
+        if (!activeByAccountId.has(identity.id)) {
+          activeByAccountId.set(identity.id, {
+            id: identity.id,
+            name: identity.name || identity.email || identity.id,
+            email: identity.email || null,
+            devices: [],
+          });
+        }
+        const entry = activeByAccountId.get(identity.id);
+        if (!entry.devices.some((x) => x.deviceId === dev.deviceId)) {
+          entry.devices.push({
+            deviceId: dev.deviceId,
+            deviceName: dev.deviceName,
+            online: dev.online,
+          });
+        }
+      }
+    }
+
+    let lowestBottleneckPct = null;
+    let availableCredits = 0;
+    let expiring7dCredits = 0;
+    let unlimitedCount = 0;
+    let onDemandUsed = 0;
+    for (const acc of accounts) {
+      if (typeof acc.bottleneckPct === "number" && Number.isFinite(acc.bottleneckPct)) {
+        lowestBottleneckPct =
+          lowestBottleneckPct === null
+            ? acc.bottleneckPct
+            : Math.min(lowestBottleneckPct, acc.bottleneckPct);
+      }
+      if (key === "workbuddy") {
+        if (acc.unlimited) unlimitedCount += 1;
+        if (typeof acc.availableCredits === "number" && Number.isFinite(acc.availableCredits)) {
+          availableCredits += acc.availableCredits;
+        }
+        if (typeof acc.expiring7dCredits === "number" && Number.isFinite(acc.expiring7dCredits)) {
+          expiring7dCredits += acc.expiring7dCredits;
+        }
+      }
+      if (key === "cursor" && typeof acc.onDemandUsed === "number" && Number.isFinite(acc.onDemandUsed)) {
+        onDemandUsed += acc.onDemandUsed;
+      }
+    }
+
+    providers[key] = {
+      accountCount: accounts.length,
+      activeAccountCount: activeByAccountId.size,
+      activeDeviceCount: activeDeviceIds.size,
+      lowestBottleneckPct,
+      ...(key === "workbuddy" ? { availableCredits, expiring7dCredits, unlimitedCount } : {}),
+      ...(key === "cursor" ? { onDemandUsed } : {}),
+      activeAccounts: Array.from(activeByAccountId.values()),
+    };
+  }
+
+  const agentKeys = ["antigravity", "codex"];
+  const agents = {};
+  for (const agentKey of agentKeys) {
+    agents[agentKey] = {
+      available: false,
+      reportingDevices: 0,
+      totals: emptyTokenTotals(),
+      dailyByDate: new Map(dates.map((d) => [d, emptyTokenTotals()])),
+    };
+  }
+
+  const perDevice = [];
+  let reportingDeviceCount = 0;
+
+  for (const dev of deviceEntries) {
+    const reports = dev.tokenUsage;
+    const devAgentTotals = {};
+    let devAvailable = false;
+    const devTotal = emptyTokenTotals();
+
+    for (const agentKey of agentKeys) {
+      const report = reports?.[agentKey];
+      const available = report?.available === true;
+      const totals = emptyTokenTotals();
+      if (available && Array.isArray(report.daily)) {
+        devAvailable = true;
+        agents[agentKey].available = true;
+        agents[agentKey].reportingDevices += 1;
+        for (const point of report.daily) {
+          if (!point || !dateSet.has(point.date) || !point.totals) continue;
+          addTokenTotals(totals, point.totals);
+          addTokenTotals(agents[agentKey].totals, point.totals);
+          addTokenTotals(agents[agentKey].dailyByDate.get(point.date), point.totals);
+        }
+        addTokenTotals(devTotal, totals);
+      }
+      devAgentTotals[agentKey] = { available, totals };
+    }
+
+    if (devAvailable) reportingDeviceCount += 1;
+    perDevice.push({
+      deviceId: dev.deviceId,
+      deviceName: dev.deviceName,
+      online: dev.online,
+      reported: Boolean(reports),
+      available: devAvailable,
+      totals: devTotal,
+      agents: devAgentTotals,
+    });
+  }
+
+  perDevice.sort((a, b) => {
+    if (a.available !== b.available) return a.available ? -1 : 1;
+    if (b.totals.totalTokens !== a.totals.totalTokens) {
+      return b.totals.totalTokens - a.totals.totalTokens;
+    }
+    return a.deviceName.localeCompare(b.deviceName, "zh-CN");
+  });
+
+  const combinedTotals = emptyTokenTotals();
+  const formattedAgents = {};
+  for (const agentKey of agentKeys) {
+    const a = agents[agentKey];
+    if (a.available) addTokenTotals(combinedTotals, a.totals);
+    formattedAgents[agentKey] = {
+      available: a.available,
+      reportingDevices: a.reportingDevices,
+      totals: a.totals,
+      daily: dates.map((date) => ({
+        date,
+        totals: a.dailyByDate.get(date),
+      })),
+    };
+  }
+
+  return {
+    ok: true,
+    updatedAt: telemetry.updatedAt,
+    days: safeDays,
+    dates,
+    deviceCount: deviceEntries.length,
+    onlineDevices: deviceEntries.filter((d) => d.online).length,
+    reportingDevices: reportingDeviceCount,
+    providers,
+    tokenUsage: {
+      totals: combinedTotals,
+      agents: formattedAgents,
+      devices: perDevice,
+    },
+  };
+}
+
 function buildHaSummary(telemetry, onlineWindowSecs = 900) {
   const now = nowSec();
   const devices = telemetry.devices || {};
@@ -751,6 +972,7 @@ export function createSyncServer(options = {}) {
       const isReadOnlyExternalEndpoint =
         req.method === "GET" &&
         (pathname === "/api/v1/telemetry" ||
+          pathname === "/api/v1/usage/summary" ||
           pathname === "/api/v1/ha/summary" ||
           pathname === "/api/v1/ha/sensors" ||
           pathname === "/api/v1/ha/config-yaml" ||
@@ -772,6 +994,12 @@ export function createSyncServer(options = {}) {
 
         if (pathname === "/api/v1/telemetry") {
           sendJson(res, 200, telemetry);
+          return;
+        }
+
+        if (pathname === "/api/v1/usage/summary") {
+          const days = parsePositiveInt(url.searchParams.get("days"), 7);
+          sendJson(res, 200, buildAllDevicesUsageSummary(telemetry, { days }));
           return;
         }
 
