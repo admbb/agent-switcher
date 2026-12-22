@@ -6,7 +6,9 @@ interface LanDevice {
   deviceName: string;
   lastSeenAt: number | null;
   online: boolean;
+  remoteControl?: boolean | null;
   providers: string[];
+  activeAccounts?: Record<string, { accounts?: { id: string; name?: string; email?: string | null }[]; updatedAt?: number }>;
 }
 
 interface LanAccountSummary {
@@ -71,6 +73,7 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [togglingAllow, setTogglingAllow] = useState(false);
+  const [trackedCmdId, setTrackedCmdId] = useState<string | null>(null);
 
   const [targetDeviceId, setTargetDeviceId] = useState<string>("");
   const [provider, setProvider] = useState<string>("codex");
@@ -89,8 +92,19 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
           if (prev && (prev === "all" || res.devices.some((d) => d.deviceId === prev))) {
             return prev;
           }
+          const remoteOnlineControllable = res.devices.find(
+            (d) => d.deviceId !== res.selfDeviceId && d.online && d.remoteControl !== false
+          );
+          const anyOnlineControllable = res.devices.find(
+            (d) => d.online && d.remoteControl !== false
+          );
           const remote = res.devices.find((d) => d.deviceId !== res.selfDeviceId);
-          return remote?.deviceId || res.devices[0].deviceId;
+          return (
+            remoteOnlineControllable?.deviceId ||
+            anyOnlineControllable?.deviceId ||
+            remote?.deviceId ||
+            res.devices[0].deviceId
+          );
         });
       }
     } catch (err) {
@@ -137,9 +151,48 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
     }
   };
 
+  const selectedDevice = useMemo(
+    () => (targetDeviceId && targetDeviceId !== "all" ? data?.devices.find((d) => d.deviceId === targetDeviceId) ?? null : null),
+    [data, targetDeviceId]
+  );
+
+  const selectedDeviceActiveIds = useMemo(() => {
+    const ids = new Set<string>();
+    const list = selectedDevice?.activeAccounts?.[provider]?.accounts ?? [];
+    for (const acc of list) {
+      if (acc?.id) ids.add(acc.id);
+    }
+    return ids;
+  }, [selectedDevice, provider]);
+
+  useEffect(() => {
+    if (!trackedCmdId || !data?.recentCommands) return;
+    const match = data.recentCommands.find((c) => c.id === trackedCmdId);
+    if (!match || match.status === "pending") return;
+    if (match.status === "succeeded") {
+      setError(null);
+      setNotice(`执行成功：${match.resultMessage || "已完成"}`);
+    } else if (match.status === "failed") {
+      setNotice(null);
+      setError(`执行失败：${match.resultMessage || "未知原因"}`);
+    } else if (match.status === "expired") {
+      setNotice(null);
+      setError("指令已过期（目标设备可能离线或未开启远程控制）");
+    }
+    setTrackedCmdId(null);
+  }, [trackedCmdId, data]);
+
   const sendCommand = async (action: "switch_account" | "refresh_all" | "sync_now") => {
     if (!targetDeviceId) {
       setError("请先选择目标设备");
+      return;
+    }
+    if (selectedDevice && !selectedDevice.online) {
+      setError(`目标设备「${selectedDevice.deviceName}」当前离线，请等待上线后再试`);
+      return;
+    }
+    if (selectedDevice && selectedDevice.remoteControl === false) {
+      setError(`目标设备「${selectedDevice.deviceName}」已关闭远程控制，请先在该设备开启`);
       return;
     }
     if (action === "switch_account" && !accountId) {
@@ -150,7 +203,10 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
     setError(null);
     setNotice(null);
     try {
-      await invokeBackend("lan_send_command", {
+      const resp = await invokeBackend<{
+        command?: { id?: string };
+        warningMessage?: string;
+      }>("lan_send_command", {
         targetDeviceId,
         action,
         provider: action === "sync_now" ? null : provider,
@@ -158,13 +214,22 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
         target: provider === "workbuddy" ? wbTarget : null,
         force: forceSwitch,
       });
-      setNotice(
-        action === "switch_account"
-          ? `已向 ${targetDeviceId === "all" ? "全部在线设备" : targetDeviceId} 下发远程切号指令，等待目标设备响应（约 1~5 秒）...`
-          : action === "refresh_all"
-            ? `已向 ${targetDeviceId === "all" ? "全部在线设备" : targetDeviceId} 下发远程刷新指令`
-            : `已向 ${targetDeviceId === "all" ? "全部在线设备" : targetDeviceId} 下发远程同步指令`
-      );
+      if (resp?.command?.id) {
+        setTrackedCmdId(resp.command.id);
+      }
+      const targetLabel =
+        targetDeviceId === "all" ? "全部在线设备" : selectedDevice?.deviceName || targetDeviceId;
+      if (resp?.warningMessage) {
+        setNotice(`已入队（提示：${resp.warningMessage}）`);
+      } else {
+        setNotice(
+          action === "switch_account"
+            ? `已向「${targetLabel}」下发远程切号指令，正在等待回执（约 1~4 秒）...`
+            : action === "refresh_all"
+              ? `已向「${targetLabel}」下发远程刷新指令，正在等待回执...`
+              : `已向「${targetLabel}」下发远程同步指令，正在等待回执...`
+        );
+      }
       await loadDevices(true);
     } catch (err) {
       setError(String(err));
@@ -283,6 +348,17 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
                           {dev.deviceId === data.selfDeviceId && (
                             <span className="text-[10px] opacity-75">(本机)</span>
                           )}
+                          <span
+                            className={`rounded px-1 py-0.5 text-[10px] ${
+                              dev.remoteControl === true
+                                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                                : dev.remoteControl === false
+                                  ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                                  : "bg-gray-200/80 text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                            }`}
+                          >
+                            {dev.remoteControl === true ? "可控制" : dev.remoteControl === false ? "控制关闭" : "未上报"}
+                          </span>
                           <span className="text-[10px] opacity-70">
                             {formatRelative(dev.lastSeenAt)}
                           </span>
@@ -307,8 +383,15 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
               {/* Remote Switch Controls */}
               <div className="space-y-3 rounded-xl border border-gray-200 bg-white p-3.5 dark:border-gray-800 dark:bg-gray-950/30">
                 <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
-                  远程控制目标：{targetDeviceId === "all" ? "全部在线设备" : targetDeviceId || "未选择"}
+                  远程控制目标：{targetDeviceId === "all" ? "全部在线设备" : selectedDevice?.deviceName || targetDeviceId || "未选择"}
                 </p>
+                {selectedDevice && (!selectedDevice.online || selectedDevice.remoteControl === false) && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                    {!selectedDevice.online
+                      ? "该设备当前离线，无法立即执行指令。"
+                      : "该设备已关闭远程控制，请先在目标设备上勾选「允许本机接收其他设备的远程切号控制」。"}
+                  </p>
+                )}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   <div>
@@ -340,13 +423,17 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
                       {accountsForProvider.length === 0 ? (
                         <option value="">暂无已上报账号</option>
                       ) : (
-                        accountsForProvider.map((acc) => (
-                          <option key={acc.id} value={acc.id}>
-                            {acc.name}
-                            {acc.bottleneckPct !== null ? ` · 剩余 ${Math.round(acc.bottleneckPct)}%` : ""}
-                            {acc.isActive ? " (当前)" : ""}
-                          </option>
-                        ))
+                        accountsForProvider.map((acc) => {
+                          const isCurrentOnTarget =
+                            selectedDevice !== null && selectedDeviceActiveIds.has(acc.id);
+                          return (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name}
+                              {acc.bottleneckPct !== null ? ` · 剩余 ${Math.round(acc.bottleneckPct)}%` : ""}
+                              {isCurrentOnTarget ? " (该设备当前)" : targetDeviceId === "all" && acc.isActive ? " (部分设备当前)" : ""}
+                            </option>
+                          );
+                        })
                       )}
                     </select>
                   </div>
@@ -429,7 +516,10 @@ export function LanControlModal({ onClose, onOpenSettings }: LanControlModalProp
                                 : "合并同步"}
                           </span>
                           {cmd.resultMessage && (
-                            <p className="truncate text-[10px] text-gray-500 dark:text-gray-400">
+                            <p
+                              className="break-words text-[10px] text-gray-500 dark:text-gray-400"
+                              title={cmd.resultMessage}
+                            >
                               {cmd.resultMessage}
                             </p>
                           )}

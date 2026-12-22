@@ -998,3 +998,64 @@ test("LAN hot-update hosting handles auth, validation, streaming assets, and man
     await ctx.close();
   }
 });
+
+test("remote control warns on offline/disabled targets and completes broadcast commands", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const post = async (route, body) =>
+    (await fetch(ctx.baseUrl + route, { method: "POST", headers, body: JSON.stringify(body) })).json();
+  try {
+    // Unknown target returns warning while still queueing command
+    const unknown = await post("/api/v1/coord/command", {
+      targetDeviceId: "ghost-pc",
+      action: "switch_account",
+      provider: "codex",
+      accountId: "a1",
+    });
+    assert.equal(unknown.ok, true);
+    assert.equal(unknown.warning, "target_unknown");
+
+    // Register two online controllable devices and one disabled device
+    await fetch(ctx.baseUrl + "/api/v1/coord/commands?deviceId=pc-a&deviceName=PC-A&remoteControl=true", { headers });
+    await fetch(ctx.baseUrl + "/api/v1/coord/commands?deviceId=pc-b&deviceName=PC-B&remoteControl=true", { headers });
+    await fetch(ctx.baseUrl + "/api/v1/coord/commands?deviceId=pc-off&deviceName=PC-Off&remoteControl=false", { headers });
+
+    const disabled = await post("/api/v1/coord/command", {
+      targetDeviceId: "pc-off",
+      action: "switch_account",
+      provider: "codex",
+      accountId: "a1",
+    });
+    assert.equal(disabled.ok, true);
+    assert.equal(disabled.warning, "remote_control_disabled");
+
+    // Broadcast command stays pending after 1/2 acks, then finishes cleanly after 2/2 acks
+    const bc = await post("/api/v1/coord/command", {
+      targetDeviceId: "all",
+      action: "switch_account",
+      provider: "codex",
+      accountId: "a1",
+    });
+    assert.equal(bc.ok, true);
+
+    const ack1 = await post(`/api/v1/coord/commands/${bc.command.id}/ack`, {
+      deviceId: "pc-a",
+      status: "succeeded",
+      message: "Switched A",
+    });
+    assert.equal(ack1.command.status, "pending");
+    assert.ok(ack1.command.resultMessage.includes("pc-a"));
+
+    const ack2 = await post(`/api/v1/coord/commands/${bc.command.id}/ack`, {
+      deviceId: "pc-b",
+      status: "succeeded",
+      message: "Switched B",
+    });
+    assert.equal(ack2.command.status, "succeeded");
+    assert.ok(ack2.command.completedAt > 0);
+    assert.ok(ack2.command.resultMessage.includes("pc-a"));
+    assert.ok(ack2.command.resultMessage.includes("pc-b"));
+  } finally {
+    await ctx.close();
+  }
+});

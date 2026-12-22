@@ -724,6 +724,13 @@
                 <option value="cursor">Cursor</option>
               </select>
             </div>
+            <div id="ctrlTargetWrap" class="hidden">
+              <label class="muted" style="display:block;margin-bottom:4px;">切换目标</label>
+              <select id="ctrlTarget">
+                <option value="workbuddy">WorkBuddy 桌面端</option>
+                <option value="cli">CodeBuddy CLI</option>
+              </select>
+            </div>
             <div>
               <label class="muted" style="display:block;margin-bottom:4px;">目标账号</label>
               <select id="ctrlAccount"></select>
@@ -796,6 +803,7 @@
       tokenView: "stacked",
       modelFilter: "all",
       modelExpanded: false,
+      trackedCmdIds: [],
       summary: null,
       telemetry: null,
       devicesData: null,
@@ -889,8 +897,27 @@
         document.getElementById("vaultRev").textContent = "云端 #" + (health.revision || 0);
 
         const devs = devicesData.devices || [];
-        if (!state.selectedDevice && devs.length > 0) {
-          state.selectedDevice = devs[0].deviceId;
+        if ((!state.selectedDevice || (state.selectedDevice !== "all" && !devs.some(d => d.deviceId === state.selectedDevice))) && devs.length > 0) {
+          const preferred = devs.find(d => d.online && d.remoteControl !== false) || devs.find(d => d.online) || devs[0];
+          state.selectedDevice = preferred.deviceId;
+        }
+        // Check previously issued remote commands and toast once finished
+        if (Array.isArray(state.trackedCmdIds) && state.trackedCmdIds.length > 0) {
+          const cmds = devicesData.recentCommands || [];
+          const stillPending = [];
+          for (const id of state.trackedCmdIds) {
+            const match = cmds.find(c => c.id === id);
+            if (!match || match.status === "pending") {
+              stillPending.push(id);
+            } else if (match.status === "succeeded") {
+              showToast("远程指令已执行：" + (match.resultMessage || "完成"));
+            } else if (match.status === "failed") {
+              showToast("远程指令失败：" + (match.resultMessage || "未知原因"));
+            } else if (match.status === "expired") {
+              showToast("远程指令已过期（目标设备可能离线或未开启控制）");
+            }
+          }
+          state.trackedCmdIds = stillPending;
         }
         renderAll();
         if (!state.haYaml) {
@@ -953,6 +980,7 @@
           state.selectedDevice = btn.getAttribute("data-dev");
           document.getElementById("ctrlDevice").value = state.selectedDevice;
           renderQuickDevices();
+          updateCtrlAccounts();
         };
       });
     }
@@ -1710,6 +1738,12 @@
           const provider = btn.getAttribute("data-switch-prov");
           const accountId = btn.getAttribute("data-switch-id");
           const force = document.getElementById("quickForce").checked;
+          if (!state.selectedDevice) { showToast("请先选择一台在线设备"); return; }
+          if (state.selectedDevice !== "all") {
+            const target = (state.devicesData?.devices || []).find(d => d.deviceId === state.selectedDevice);
+            if (!target || !target.online) { showToast("目标设备当前离线，请先选择在线设备"); return; }
+            if (target.remoteControl === false) { showToast("目标设备已关闭远程控制，请先在该设备开启"); return; }
+          }
           void sendRemoteCommand({ targetDeviceId: state.selectedDevice, action: "switch_account", provider, accountId, force });
         };
       });
@@ -1741,6 +1775,7 @@
       updateCtrlAccounts();
 
       const cmds = (state.devicesData && state.devicesData.recentCommands) || [];
+      const devNameById = new Map(devs.map(d => [d.deviceId, d.deviceName || d.deviceId]));
       const list = document.getElementById("commandsList");
       if (cmds.length === 0) {
         list.innerHTML = '<div class="muted">暂无远程控制记录</div>';
@@ -1749,12 +1784,14 @@
           .map((c) => {
             const cls = c.status === "succeeded" ? "ok" : c.status === "failed" ? "err" : c.status === "pending" ? "warn" : "";
             const label = c.status === "succeeded" ? "已执行" : c.status === "failed" ? "失败" : c.status === "pending" ? "等待执行" : "已过期";
-            return `<div class="acc-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-              <div style="min-width:0;">
-                <div style="font-size:12px;font-weight:700;">${esc(c.issuedBy)} → ${c.targetDeviceId === "all" ? "全部设备" : esc(c.targetDeviceId)} · ${esc(c.action)} ${esc(c.provider || "")}</div>
-                <div class="muted" style="font-size:11px;">${esc(c.resultMessage || (c.accountId ? "账号 " + c.accountId : ""))} · ${relTime(c.createdAt)}</div>
+            const targetLabel = c.targetDeviceId === "all" ? "全部设备" : (devNameById.get(c.targetDeviceId) || c.targetDeviceId);
+            const detail = c.resultMessage || (c.accountId ? "账号 " + c.accountId : "");
+            return `<div class="acc-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:700;">${esc(c.issuedBy)} → ${esc(targetLabel)} · ${esc(c.action)} ${esc(c.provider || "")}${c.target === "cli" ? " (CLI)" : ""}${c.force ? " [强制]" : ""}</div>
+                <div class="muted" style="font-size:11px;word-break:break-word;margin-top:2px;">${esc(detail)} · ${relTime(c.createdAt)}</div>
               </div>
-              <span class="badge ${cls}">${label}</span>
+              <span class="badge ${cls}" style="flex-shrink:0;">${label}</span>
             </div>`;
           })
           .join("");
@@ -1763,6 +1800,11 @@
 
     function updateCtrlAccounts() {
       const prov = document.getElementById("ctrlProvider").value;
+      const targetWrap = document.getElementById("ctrlTargetWrap");
+      if (targetWrap) targetWrap.classList.toggle("hidden", prov !== "workbuddy");
+      const devId = document.getElementById("ctrlDevice").value || state.selectedDevice;
+      const dev = devId && devId !== "all" ? (state.devicesData?.devices || []).find(d => d.deviceId === devId) : null;
+      const activeIds = new Set((dev?.activeAccounts?.[prov]?.accounts || []).map(a => a.id).filter(Boolean));
       const accs = (state.devicesData && state.devicesData.accountsByProvider && state.devicesData.accountsByProvider[prov]) || [];
       const sel = document.getElementById("ctrlAccount");
       const prev = sel.value;
@@ -1772,7 +1814,7 @@
           : accs
               .map(
                 (a) =>
-                  `<option value="${esc(a.id)}">${esc(a.name)}${typeof a.bottleneckPct === "number" ? " · 剩余 " + Math.round(a.bottleneckPct) + "%" : ""}${a.isActive ? " (当前)" : ""}</option>`
+                  `<option value="${esc(a.id)}">${esc(a.name)}${typeof a.bottleneckPct === "number" ? " · 剩余 " + Math.round(a.bottleneckPct) + "%" : ""}${dev ? (activeIds.has(a.id) ? " (该设备当前)" : "") : a.isActive ? " (部分设备当前)" : ""}</option>`
               )
               .join("");
       if (prev && accs.some((a) => a.id === prev)) sel.value = prev;
@@ -1800,12 +1842,32 @@
         showToast("请先选择一个在线目标设备");
         return;
       }
+      if (payload.targetDeviceId !== "all") {
+        const target = (state.devicesData?.devices || []).find(d => d.deviceId === payload.targetDeviceId);
+        if (target && !target.online) {
+          showToast("目标设备「" + target.deviceName + "」当前离线，请等待上线后再试");
+          return;
+        }
+        if (target && target.remoteControl === false) {
+          showToast("目标设备「" + target.deviceName + "」已关闭远程控制");
+          return;
+        }
+      }
       try {
-        await api("/api/v1/coord/command", {
+        const resp = await api("/api/v1/coord/command", {
           method: "POST",
           body: JSON.stringify({ ...payload, issuedBy: "Docker-Web" }),
         });
-        showToast("已下发指令给 " + (payload.targetDeviceId === "all" ? "全部在线设备" : payload.targetDeviceId) + "，目标设备 1~5 秒内执行");
+        if (resp?.command?.id && Array.isArray(state.trackedCmdIds)) {
+          state.trackedCmdIds.push(resp.command.id);
+        }
+        const dev = (state.devicesData?.devices || []).find(d => d.deviceId === payload.targetDeviceId);
+        const label = payload.targetDeviceId === "all" ? "全部在线设备" : (dev?.deviceName || payload.targetDeviceId);
+        if (resp?.warningMessage) {
+          showToast("已入队：" + resp.warningMessage);
+        } else {
+          showToast("已下发指令给 " + label + "，目标设备约 1~4 秒内执行");
+        }
         await refreshAll(true);
       } catch (err) {
         showToast("下发失败（只读 READ_TOKEN 无法控制）：" + err.message);
@@ -1848,12 +1910,18 @@
     };
     document.getElementById("refreshBtn").onclick = () => void refreshAll();
     document.getElementById("ctrlProvider").onchange = updateCtrlAccounts;
+    document.getElementById("ctrlDevice").onchange = () => {
+      state.selectedDevice = document.getElementById("ctrlDevice").value;
+      renderQuickDevices();
+      updateCtrlAccounts();
+    };
     document.getElementById("btnSwitch").onclick = () =>
       void sendRemoteCommand({
         targetDeviceId: document.getElementById("ctrlDevice").value,
         action: "switch_account",
         provider: document.getElementById("ctrlProvider").value,
         accountId: document.getElementById("ctrlAccount").value,
+        target: document.getElementById("ctrlProvider").value === "workbuddy" ? document.getElementById("ctrlTarget").value : null,
         force: document.getElementById("ctrlForce").checked,
       });
     document.getElementById("btnRefreshProv").onclick = () =>

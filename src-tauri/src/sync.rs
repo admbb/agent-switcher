@@ -1888,6 +1888,102 @@ pub async fn sync_get_ha_summary() -> Result<Value, String> {
     resp.json::<Value>().await.map_err(|e| e.to_string())
 }
 
+fn is_missing_account_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("account not found")
+        || lower.contains("not found")
+        || msg.contains("找不到目标账号")
+        || msg.contains("未找到")
+        || msg.contains("账号不存在")
+}
+
+async fn execute_remote_switch_once<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    provider: &str,
+    account_id: &str,
+    target: &str,
+    force: bool,
+) -> Result<String> {
+    match provider {
+        "codex" => {
+            let state = app
+                .try_state::<Arc<UnifiedAppState>>()
+                .ok_or_else(|| anyhow!("桌面状态未初始化"))?;
+            let receipt = state
+                .provider(ProviderKind::Codex)
+                .backup_and_switch(account_id, force)
+                .await?;
+            if !receipt.switched {
+                bail!("未完成切换：{}", receipt.message);
+            }
+            state.record_switch(ProviderKind::Codex, account_id).await;
+            state.emit_state_synced(app).await;
+            let _ = app.emit("accounts-changed", ());
+            Ok(receipt.message)
+        }
+        "antigravity" => {
+            let state = app
+                .try_state::<Arc<UnifiedAppState>>()
+                .ok_or_else(|| anyhow!("桌面状态未初始化"))?;
+            let receipt = state
+                .provider(ProviderKind::Antigravity)
+                .backup_and_switch(account_id, force)
+                .await?;
+            if !receipt.switched {
+                bail!("{}（请勾选「强制切换」后重试）", receipt.message);
+            }
+            state.record_switch(ProviderKind::Antigravity, account_id).await;
+            state.emit_state_synced(app).await;
+            Ok(receipt.message)
+        }
+        "workbuddy" => {
+            let acc_id = account_id.to_string();
+            let is_cli = matches!(
+                target.trim().to_ascii_lowercase().as_str(),
+                "cli" | "codebuddy_cli"
+            );
+            if is_cli {
+                wb_switch_core::modules::codebuddy_cli::prepare_cli_switch(&acc_id)
+                    .await
+                    .map_err(|e| anyhow!(e))?;
+            }
+            let target_label = if is_cli { "CodeBuddy CLI" } else { "WorkBuddy" };
+            tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
+                if is_cli {
+                    wb_switch_core::modules::codebuddy_cli::switch_active_account(&acc_id)
+                        .map(|_| ())
+                } else {
+                    wb_switch_core::modules::switch::switch_account(
+                        None, &acc_id, true, false, &[], &[],
+                    )
+                    .map(|_| ())
+                }
+            })
+            .await
+            .map_err(|e| anyhow!("{target_label} 切号任务失败: {e}"))?
+            .map_err(|e| anyhow!(e))?;
+            let _ = app.emit(
+                WORKBUDDY_UPDATED_EVENT,
+                json!({ "ts": Utc::now().timestamp_millis() }),
+            );
+            Ok(format!("已远程切换 {target_label} 账号至 {account_id}"))
+        }
+        "copilot" => {
+            let view = copilot::copilot_switch_account(app.clone(), account_id.to_string())
+                .await
+                .map_err(|e| anyhow!(e))?;
+            Ok(format!("已远程切换 Copilot 账号至 {}", view.login))
+        }
+        "cursor" => {
+            let view = cursor::cursor_switch_account(app.clone(), account_id.to_string())
+                .await
+                .map_err(|e| anyhow!(e))?;
+            Ok(format!("已远程切换 Cursor 账号至 {}", view.name))
+        }
+        other => bail!("不支持的远程切号平台: {other}"),
+    }
+}
+
 async fn execute_remote_command<R: Runtime>(
     app: &tauri::AppHandle<R>,
     cmd: &Value,
@@ -1998,85 +2094,67 @@ async fn execute_remote_command<R: Runtime>(
             if account_id.is_empty() {
                 bail!("远程切号缺少 accountId");
             }
-            match provider {
-                "codex" => {
-                    let state = app
-                        .try_state::<Arc<UnifiedAppState>>()
-                        .ok_or_else(|| anyhow!("桌面状态未初始化"))?;
-                    let receipt = state
-                        .provider(ProviderKind::Codex)
-                        .backup_and_switch(account_id, force)
-                        .await?;
-                    state.record_switch(ProviderKind::Codex, account_id).await;
-                    state.emit_state_synced(app).await;
-                    let _ = app.emit("accounts-changed", ());
-                    Ok(receipt.message)
-                }
-                "antigravity" => {
-                    let state = app
-                        .try_state::<Arc<UnifiedAppState>>()
-                        .ok_or_else(|| anyhow!("桌面状态未初始化"))?;
-                    let receipt = state
-                        .provider(ProviderKind::Antigravity)
-                        .backup_and_switch(account_id, force)
-                        .await?;
-                    state.record_switch(ProviderKind::Antigravity, account_id).await;
-                    state.emit_state_synced(app).await;
-                    Ok(receipt.message)
-                }
-                "workbuddy" => {
-                    let acc_id = account_id.to_string();
-                    let is_cli = matches!(
-                        target.trim().to_ascii_lowercase().as_str(),
-                        "cli" | "codebuddy_cli"
-                    );
-                    if is_cli {
-                        wb_switch_core::modules::codebuddy_cli::prepare_cli_switch(&acc_id)
-                            .await
-                            .map_err(|e| anyhow!(e))?;
-                    }
-                    tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(), String> {
-                        if is_cli {
-                            wb_switch_core::modules::codebuddy_cli::switch_active_account(&acc_id)
-                                .map(|_| ())
-                        } else {
-                            wb_switch_core::modules::switch::switch_account(
-                                None, &acc_id, true, false, &[], &[],
-                            )
-                            .map(|_| ())
+            match execute_remote_switch_once(app, provider, account_id, target, force).await {
+                Ok(msg) => Ok(msg),
+                Err(err) => {
+                    let msg = format!("{err:#}");
+                    if is_missing_account_error(&msg) {
+                        // Target device may not have pulled the latest encrypted vault yet.
+                        if execute_sync(app, "merge").await.is_ok() {
+                            return execute_remote_switch_once(app, provider, account_id, target, force)
+                                .await
+                                .map(|m| format!("{m}（已自动先同步账号库）"));
                         }
-                    })
-                    .await
-                    .map_err(|e| anyhow!("WorkBuddy 切号任务失败: {e}"))?
-                    .map_err(|e| anyhow!(e))?;
-                    let _ = app.emit(
-                        WORKBUDDY_UPDATED_EVENT,
-                        json!({ "ts": Utc::now().timestamp_millis() }),
-                    );
-                    Ok(format!("已远程切换 WorkBuddy 账号至 {account_id}"))
+                    }
+                    Err(err)
                 }
-                "copilot" => {
-                    let view = copilot::copilot_switch_account(app.clone(), account_id.to_string())
-                        .await
-                        .map_err(|e| anyhow!(e))?;
-                    Ok(format!("已远程切换 Copilot 账号至 {}", view.login))
-                }
-                "cursor" => {
-                    let view = cursor::cursor_switch_account(app.clone(), account_id.to_string())
-                        .await
-                        .map_err(|e| anyhow!(e))?;
-                    Ok(format!("已远程切换 Cursor 账号至 {}", view.name))
-                }
-                other => bail!("不支持的远程切号平台: {other}"),
             }
         }
         other => bail!("不支持的远程指令: {other}"),
     }
 }
 
+async fn send_command_ack(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    cmd_id: &str,
+    device_name: &str,
+    status: &str,
+    message: &str,
+) -> bool {
+    let url = format!("{base}/api/v1/coord/commands/{cmd_id}/ack");
+    for attempt in 0..3 {
+        if let Ok(resp) = client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&json!({
+                "deviceId": device_name,
+                "deviceName": device_name,
+                "status": status,
+                "message": message,
+            }))
+            .send()
+            .await
+        {
+            if resp.status().is_success() || resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return true;
+            }
+        }
+        if attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(400 * (attempt + 1) as u64)).await;
+        }
+    }
+    false
+}
+
 pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
+        use std::collections::VecDeque;
+
         tokio::time::sleep(Duration::from_secs(6)).await;
+        let mut completed_acks: HashMap<String, (&'static str, String)> = HashMap::new();
+        let mut completed_order: VecDeque<String> = VecDeque::new();
 
         loop {
             let cfg = load_sync_config();
@@ -2105,25 +2183,46 @@ pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
                                         let Some(cmd_id) = cmd.get("id").and_then(Value::as_str) else {
                                             continue;
                                         };
+                                        if let Some((prev_status, prev_msg)) = completed_acks.get(cmd_id).cloned() {
+                                            let _ = send_command_ack(
+                                                &client,
+                                                &base,
+                                                cfg.auth_token.trim(),
+                                                cmd_id,
+                                                &cfg.device_name,
+                                                prev_status,
+                                                &prev_msg,
+                                            )
+                                            .await;
+                                            continue;
+                                        }
                                         let (status, message) = match execute_remote_command(&app, cmd).await {
                                             Ok(msg) => ("succeeded", msg),
                                             Err(err) => ("failed", format!("{err:#}")),
                                         };
-                                        let _ = client
-                                            .post(format!("{base}/api/v1/coord/commands/{cmd_id}/ack"))
-                                            .bearer_auth(cfg.auth_token.trim())
-                                            .json(&json!({
-                                                "deviceId": cfg.device_name,
-                                                "deviceName": cfg.device_name,
-                                                "status": status,
-                                                "message": message,
-                                            }))
-                                            .send()
-                                            .await;
+                                        completed_acks.insert(cmd_id.to_string(), (status, message.clone()));
+                                        completed_order.push_back(cmd_id.to_string());
+                                        while completed_order.len() > 200 {
+                                            if let Some(old_id) = completed_order.pop_front() {
+                                                completed_acks.remove(&old_id);
+                                            }
+                                        }
+                                        let _ = send_command_ack(
+                                            &client,
+                                            &base,
+                                            cfg.auth_token.trim(),
+                                            cmd_id,
+                                            &cfg.device_name,
+                                            status,
+                                            &message,
+                                        )
+                                        .await;
                                         let state = app
                                             .try_state::<Arc<UnifiedAppState>>()
                                             .map(|s| s.inner().clone());
-                                        let _ = report_all_telemetry(state.as_deref()).await;
+                                        tauri::async_runtime::spawn(async move {
+                                            let _ = report_all_telemetry(state.as_deref()).await;
+                                        });
                                     }
                                 }
                             }
@@ -2131,7 +2230,7 @@ pub fn spawn_remote_command_loop<R: Runtime>(app: tauri::AppHandle<R>) {
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
     });
 }
@@ -2539,6 +2638,14 @@ mod tests {
         );
         assert!(normalize_server_url("").is_err());
         assert!(normalize_server_url("ftp://192.168.1.1").is_err());
+    }
+
+    #[test]
+    fn missing_account_error_matches_expected_messages() {
+        assert!(is_missing_account_error("Account not found: c1"));
+        assert!(is_missing_account_error("找不到目标账号"));
+        assert!(is_missing_account_error("未找到 Cursor 账号: x"));
+        assert!(!is_missing_account_error("Codex 正在运行，请先关闭"));
     }
 
     #[test]

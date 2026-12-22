@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SERVICE_VERSION = "2.3.11";
+const SERVICE_VERSION = "2.3.12";
 const SUPPORTED_PROVIDERS = ["codex", "antigravity", "workbuddy", "copilot", "cursor"];
 const SUPPORTED_ACTIONS = ["switch_account", "refresh_all", "refresh_account", "sync_now"];
 const MAX_STORED_COMMANDS = 50;
@@ -1854,8 +1854,23 @@ export function createSyncServer(options = {}) {
         }
 
         const command = await runSerialized(async () => {
-          const commands = await loadCommands();
+          const [commands, telemetry] = await Promise.all([loadCommands(), loadTelemetry()]);
           const now = nowSec();
+          let warning = null;
+          let warningMessage = null;
+          if (targetDeviceId !== "all") {
+            const dev = telemetry.devices?.[targetDeviceId];
+            if (!dev) {
+              warning = "target_unknown";
+              warningMessage = "目标设备尚未上报状态，指令已入队等待其上线";
+            } else if (now - (dev.lastSeenAt || 0) > 90) {
+              warning = "target_offline";
+              warningMessage = "目标设备当前离线，上线前指令将在 5 分钟后过期";
+            } else if (dev.remoteControl === false) {
+              warning = "remote_control_disabled";
+              warningMessage = "目标设备已关闭远程控制，请先在该设备开启";
+            }
+          }
           const cmd = {
             id: `cmd_${crypto.randomBytes(8).toString("hex")}`,
             targetDeviceId,
@@ -1875,10 +1890,14 @@ export function createSyncServer(options = {}) {
           commands.push(cmd);
           const trimmed = commands.slice(-MAX_STORED_COMMANDS);
           await atomicWriteJson(commandsFile, trimmed);
-          return cmd;
+          return { cmd, warning, warningMessage };
         });
 
-        sendJson(res, 200, { ok: true, command });
+        sendJson(res, 200, {
+          ok: true,
+          command: command.cmd,
+          ...(command.warning ? { warning: command.warning, warningMessage: command.warningMessage } : {}),
+        });
         return;
       }
 
@@ -1941,7 +1960,7 @@ export function createSyncServer(options = {}) {
         const message = parsed.message ? String(parsed.message).slice(0, 500) : "";
 
         const updatedCmd = await runSerialized(async () => {
-          const commands = await loadCommands();
+          const [commands, telemetry] = await Promise.all([loadCommands(), loadTelemetry()]);
           const idx = commands.findIndex((c) => c && c.id === cmdId);
           if (idx === -1) return null;
           const now = nowSec();
@@ -1952,7 +1971,17 @@ export function createSyncServer(options = {}) {
             cmd.resultMessage = message;
             cmd.completedAt = now;
           } else {
-            cmd.resultMessage = `${deviceId}: ${message || status}`;
+            const ackEntries = Object.entries(cmd.ackedBy);
+            cmd.resultMessage = ackEntries
+              .map(([dev, info]) => `${dev}: ${info.status === "failed" ? "失败" : "已执行"}${info.message ? ` (${info.message})` : ""}`)
+              .join("；");
+            const onlineTargets = Object.entries(telemetry.devices || {})
+              .filter(([, d]) => d && now - (d.lastSeenAt || 0) <= 90 && d.remoteControl !== false)
+              .map(([id]) => id);
+            if (onlineTargets.length > 0 && onlineTargets.every((id) => Boolean(cmd.ackedBy[id]))) {
+              cmd.status = ackEntries.every(([, info]) => info.status === "succeeded") ? "succeeded" : "failed";
+              cmd.completedAt = now;
+            }
           }
           commands[idx] = cmd;
           await atomicWriteJson(commandsFile, commands);
