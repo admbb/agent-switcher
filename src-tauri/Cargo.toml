@@ -1,6 +1,6 @@
 [package]
 name = "agent-switcher"
-version = "0.2.37"
+version = "0.2.38"
 description = "agent-switcher"
 authors = ["agent-switcher"]
 edition = "2021"
