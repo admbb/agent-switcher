@@ -2632,8 +2632,14 @@ function App() {
             onSwitchCodex={(id) => void handleSwitch(id)}
             onSwitchAg={(id) => void handleAgSwitch(id)}
             onSwitchWb={async (id, target) => {
-              await workbuddy.switchAccount(id, target);
-              showWarmupToast(target === "cli" ? "已切换 CodeBuddy CLI 账号。" : "已切换 WorkBuddy 账号。");
+              const res = await workbuddy.switchAccount(id, target);
+              const msg =
+                res && typeof res === "object" && typeof res.message === "string" && res.message.trim()
+                  ? res.message.trim()
+                  : null;
+              showWarmupToast(
+                msg ?? (target === "cli" ? "已切换 CodeBuddy CLI 账号。" : "已切换 WorkBuddy 账号。")
+              );
             }}
             onSwitchCopilot={async (id) => {
               const acc = await invokeBackend<CopilotAccountView>("copilot_switch_account", { accountId: id });
@@ -2708,6 +2714,7 @@ function App() {
               onRefreshStatistics={() => workbuddy.loadStatistics(true)}
               onSwitchAccount={workbuddy.switchAccount}
               onInstallCliHelper={workbuddy.installCliHelper}
+              onDetachCliAuth={workbuddy.detachCliAuth}
               onDeleteAccount={workbuddy.deleteAccount}
               onCheckinAccount={workbuddy.checkinAccount}
               onCheckinAll={workbuddy.checkinAll}

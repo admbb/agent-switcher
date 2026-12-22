@@ -140,6 +140,12 @@ export function useWorkBuddy(enabled: boolean = true) {
     return res;
   }, [loadSnapshot]);
 
+  const detachCliAuth = useCallback(async () => {
+    const res = await invokeBackend<Record<string, unknown>>("wb_detach_cli_auth");
+    await loadSnapshot();
+    return res;
+  }, [loadSnapshot]);
+
   const startOAuth = useCallback(async (variant: WorkBuddyVariant) => {
     return invokeBackend<{
       login_id?: string;
@@ -327,6 +333,7 @@ export function useWorkBuddy(enabled: boolean = true) {
     loadStatistics,
     switchAccount,
     installCliHelper,
+    detachCliAuth,
     startOAuth,
     pollOAuth,
     importLocal,

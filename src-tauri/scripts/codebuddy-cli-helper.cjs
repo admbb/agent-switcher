@@ -15,8 +15,13 @@ const os = require("os");
 const path = require("path");
 
 const rotateDir = process.env.CODEBUDDY_ROTATE_DIR || path.join(os.homedir(), ".codebuddy-rotate");
+const primaryAccountsFile = path.join(os.homedir(), ".wb-switch-plus", "accounts.json");
+const legacyAccountsFile = path.join(os.homedir(), ".wb-switch", "accounts.json");
 const accountsFile =
-  process.env.WB_SWITCH_ACCOUNTS_FILE || path.join(os.homedir(), ".wb-switch", "accounts.json");
+  process.env.WB_SWITCH_ACCOUNTS_FILE ||
+  (fs.existsSync(primaryAccountsFile) || !fs.existsSync(legacyAccountsFile)
+    ? primaryAccountsFile
+    : legacyAccountsFile);
 const stateFile = path.join(rotateDir, "state.json");
 
 function fail(message) {

@@ -106,6 +106,7 @@ pub fn run() {
             commands::workbuddy::wb_update_account_display,
             commands::workbuddy::wb_switch_account,
             commands::workbuddy::wb_install_cli_helper,
+            commands::workbuddy::wb_detach_cli_auth,
             commands::workbuddy::wb_refresh_credits,
             commands::workbuddy::wb_checkin,
             commands::workbuddy::wb_checkin_all,

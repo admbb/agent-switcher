@@ -154,6 +154,110 @@ export function isCliActiveAccount(
   return cliStatus.activeAccountId === account.id;
 }
 
+export function needsWorkBuddyRelogin(
+  account: Pick<WorkBuddyAccountMeta, "needsRelogin"> | null | undefined
+): boolean {
+  return account?.needsRelogin === true;
+}
+
+export interface CliStatusSummary {
+  badgeText: string;
+  needsSetup: boolean;
+  canDetach: boolean;
+  warningText: string | null;
+  actionLabel: string;
+  tone: "ok" | "warn" | "error" | "neutral";
+}
+
+export function getCliStatusSummary(
+  cliStatus: CodeBuddyCliStatus | null | undefined
+): CliStatusSummary {
+  if (!cliStatus) {
+    return {
+      badgeText: "状态未知",
+      needsSetup: false,
+      canDetach: false,
+      warningText: null,
+      actionLabel: "接入 CLI",
+      tone: "neutral",
+    };
+  }
+  const mode = cliStatus.authMode;
+  const configured =
+    typeof cliStatus.configured === "boolean"
+      ? cliStatus.configured
+      : mode === "settings-env" || mode === "api-key-helper";
+  const envOverride = cliStatus.environmentOverride === true || mode === "process-env";
+  const canDetach =
+    mode === "settings-env" ||
+    mode === "api-key-helper" ||
+    cliStatus.syncPending === true ||
+    cliStatus.helperPresent === true;
+
+  if (envOverride) {
+    return {
+      badgeText: "环境变量覆盖登录",
+      needsSetup: false,
+      canDetach,
+      warningText:
+        "检测到系统/用户环境变量设置了 CODEBUDDY_AUTH_TOKEN，它会覆盖 settings.json；请先删除该环境变量并重启应用与 CodeBuddy CLI。",
+      actionLabel: "重新检查",
+      tone: "error",
+    };
+  }
+  if (cliStatus.syncPending === true) {
+    return {
+      badgeText: "认证脱节 · 待同步",
+      needsSetup: true,
+      canDetach: true,
+      warningText:
+        "settings.json 中的 CLI Token 与账号库不一致，点击更新认证即可同步，或解除托管改用原生 /login。",
+      actionLabel: "更新 CLI 认证",
+      tone: "warn",
+    };
+  }
+  if (cliStatus.syncInProgress === true) {
+    return {
+      badgeText: "认证同步中...",
+      needsSetup: false,
+      canDetach: true,
+      warningText: "后台正在刷新并同步 CLI 认证信息，请稍候片刻。",
+      actionLabel: "更新 CLI 认证",
+      tone: "neutral",
+    };
+  }
+  if (cliStatus.migrationRequired === true) {
+    return {
+      badgeText: "需升级 CLI 配置",
+      needsSetup: true,
+      canDetach: true,
+      warningText:
+        "检测到旧版 CodeBuddy CLI 切号配置，请点击更新以迁移到当前认证模式。",
+      actionLabel: "更新 CLI 认证",
+      tone: "warn",
+    };
+  }
+  if (mode === "unmanaged" || !configured || cliStatus.helperInstalled === false) {
+    return {
+      badgeText: "未托管 · 原生 /login",
+      needsSetup: true,
+      canDetach: false,
+      warningText:
+        "尚未将 CodeBuddy CLI 接入当前工具；如需切号请点击接入，若要继续原生登录可直接在 CodeBuddy 中执行 /login。",
+      actionLabel: "接入 CLI",
+      tone: "warn",
+    };
+  }
+  return {
+    badgeText: cliStatus.activeAccountName || "已托管（未匹配账号）",
+    needsSetup: false,
+    canDetach: true,
+    warningText: null,
+    actionLabel: "更新 CLI 认证",
+    tone: cliStatus.activeAccountId ? "ok" : "neutral",
+  };
+}
+
 export function getAccountTaskPolicy(
   config: WorkBuddyAutoTasksConfig | null | undefined,
   accountId: string

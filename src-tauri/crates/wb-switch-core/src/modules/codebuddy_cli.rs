@@ -1215,23 +1215,65 @@ fn classify_sync_state(
     (pending, in_progress)
 }
 
-/// Windows 在关闭 CLI 前检查目标账号，提前五分钟刷新。
+fn cli_probe_url(variant: WbVariant) -> &'static str {
+    match variant {
+        WbVariant::Cn => "https://copilot.tencent.com/v3/config",
+        WbVariant::Ai => "https://www.codebuddy.ai/v3/config",
+    }
+}
+
+fn is_probe_auth_rejected(status: u16) -> bool {
+    status == 401 || status == 403
+}
+
+async fn probe_cli_token_auth_rejected(acc: &Value) -> bool {
+    let variant = WbVariant::from_account(acc);
+    let headers = account::build_auth_headers(acc);
+    let (status, _, _) = crate::modules::config::http_request_raw(
+        cli_probe_url(variant),
+        "GET",
+        None,
+        Some(&headers),
+        None,
+        false,
+    )
+    .await;
+    is_probe_auth_rejected(status)
+}
+
+fn has_refresh_token(acc: &Value) -> bool {
+    acc.get("refresh_token")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Windows 在关闭 CLI 前检查目标账号：已标记失效直接拦截；临期（5 分钟内）刷新；
+/// 本地未过期时轻量探测服务端是否已吊销（401/403 时自动尝试刷新一次）。
+/// 网络失败、429、5xx 等非鉴权错误放行，避免离线时误拦切号。
 pub async fn prepare_cli_switch(id: &str) -> Result<(), String> {
     if !cfg!(windows) {
         return Ok(());
     }
     ensure_no_process_env_override()?;
     let mut acc = account::find_account(id).ok_or("账号不存在")?;
-    if crate::modules::config::norm_ts(acc.get("expiresAt"))
-        .is_none_or(|ts| ts <= crate::modules::config::now_ms() + 300_000)
-        && acc
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    {
+    if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
+        return Err("WorkBuddy 授权失效，请重新登录该账号".into());
+    }
+    let needs_expiry_refresh = crate::modules::config::norm_ts(acc.get("expiresAt"))
+        .is_none_or(|ts| ts <= crate::modules::config::now_ms() + 300_000);
+    if needs_expiry_refresh && has_refresh_token(&acc) {
         acc = crate::modules::refresh::refresh_account_token(acc).await;
         if let Some(error) = acc.get("refresh_error").and_then(Value::as_str) {
             return Err(error.to_string());
+        }
+    } else if !needs_expiry_refresh && probe_cli_token_auth_rejected(&acc).await {
+        if has_refresh_token(&acc) {
+            acc = crate::modules::refresh::refresh_account_token(acc).await;
+            if let Some(error) = acc.get("refresh_error").and_then(Value::as_str) {
+                return Err(error.to_string());
+            }
+        } else {
+            return Err("CodeBuddy 认证已在服务端失效，请重新登录该账号".into());
         }
     }
     settings_account_token(&acc).map(|_| ())
@@ -1468,6 +1510,151 @@ pub fn install_helper() -> Result<Value, String> {
         "verified": true,
         "message": "CodeBuddy CLI 认证配置已更新；当前运行会话不会切换，请由 ACP 重新加载会话或重启 CLI 后生效",
     }))
+}
+
+fn is_managed_helper_path(path: &Path, directory: &Path, windows: bool) -> bool {
+    same_path(path, &directory.join(HELPER_FILE), windows)
+        || is_legacy_helper_path(path, directory, windows)
+}
+
+/// 从 `settings.json` 中仅移除本工具写入的托管项，保留用户自定义 env、代理与其它 helper。
+fn strip_managed_cli_auth(
+    settings: &mut Value,
+    rotate_directory: &Path,
+    windows: bool,
+) -> (Vec<String>, bool) {
+    let mut removed_keys = Vec::new();
+    let mut helper_removed = false;
+
+    let Some(obj) = settings.as_object_mut() else {
+        return (removed_keys, helper_removed);
+    };
+
+    if let Some(env) = obj.get_mut("env").and_then(Value::as_object_mut) {
+        if env.remove(CODEBUDDY_AUTH_TOKEN).is_some() {
+            removed_keys.push(CODEBUDDY_AUTH_TOKEN.to_string());
+        }
+        let managed_env = env
+            .get(CODEBUDDY_INTERNET_ENVIRONMENT)
+            .and_then(Value::as_str)
+            .is_some_and(|v| {
+                v.eq_ignore_ascii_case(CN_INTERNET_ENVIRONMENT)
+                    || v.eq_ignore_ascii_case(AI_INTERNET_ENVIRONMENT)
+            });
+        if managed_env {
+            env.remove(CODEBUDDY_INTERNET_ENVIRONMENT);
+            removed_keys.push(CODEBUDDY_INTERNET_ENVIRONMENT.to_string());
+        }
+        let managed_base_url = env
+            .get(CODEBUDDY_BASE_URL)
+            .and_then(Value::as_str)
+            .is_some_and(|v| {
+                let trimmed = v.trim().trim_end_matches('/');
+                trimmed == AI_CLI_OPENAI_BASE_URL || trimmed == AI_CLI_ENDPOINT
+            });
+        if managed_base_url {
+            env.remove(CODEBUDDY_BASE_URL);
+            removed_keys.push(CODEBUDDY_BASE_URL.to_string());
+        }
+        if env.is_empty() {
+            obj.remove("env");
+        }
+    }
+
+    let managed_helper = obj
+        .get("apiKeyHelper")
+        .and_then(Value::as_str)
+        .and_then(command_path)
+        .is_some_and(|path| is_managed_helper_path(&path, rotate_directory, windows));
+    if managed_helper {
+        obj.remove("apiKeyHelper");
+        helper_removed = true;
+    }
+
+    (removed_keys, helper_removed)
+}
+
+fn detach_message(
+    removed_keys: &[String],
+    helper_removed: bool,
+    closed_count: usize,
+    process_env_warning: bool,
+) -> String {
+    let changed = !removed_keys.is_empty() || helper_removed;
+    let mut message = match (changed, closed_count) {
+        (true, 0) => "已解除 CodeBuddy CLI 托管配置，请新开会话并执行 /login 登录".to_string(),
+        (true, count) => format!(
+            "已解除 CodeBuddy CLI 托管配置，并关闭 {count} 个正在运行的 CLI 进程；请重新打开 CLI 并执行 /login 登录"
+        ),
+        (false, 0) => "当前未检测到 CodeBuddy CLI 托管配置，可直接使用 /login".to_string(),
+        (false, count) => format!(
+            "未检测到托管配置，已关闭 {count} 个正在运行的 CLI 进程；请重新打开 CLI 并执行 /login"
+        ),
+    };
+    if process_env_warning {
+        message.push_str(
+            "（检测到系统/用户环境变量仍设置了 CODEBUDDY_AUTH_TOKEN，请先移除并重启终端/应用）",
+        );
+    }
+    message
+}
+
+fn detach_cli_auth_with_close<F>(
+    settings_file: &Path,
+    rotate_directory: &Path,
+    windows: bool,
+    close: F,
+) -> Result<Value, String>
+where
+    F: FnOnce() -> (bool, usize),
+{
+    let previous = std::fs::read_to_string(settings_file).ok();
+    let mut settings_value = match previous.as_deref() {
+        Some(text) => serde_json::from_str::<Value>(text)
+            .map_err(|_| "CodeBuddy settings.json 不是有效 JSON".to_string())?,
+        None => json!({}),
+    };
+    if !settings_value.is_object() {
+        return Err("CodeBuddy settings.json 顶层不是对象".to_string());
+    }
+
+    let (removed_keys, helper_removed) =
+        strip_managed_cli_auth(&mut settings_value, rotate_directory, windows);
+    let changed = !removed_keys.is_empty() || helper_removed;
+    let (cli_closed, closed_count) = if changed { close() } else { (false, 0) };
+    if changed && previous.is_some() {
+        persist_settings_at(settings_file, &settings_value)
+            .map_err(|err| after_close_error(err, closed_count))?;
+    }
+    let process_env_warning = windows && process_env_token_present();
+    let message = detach_message(
+        &removed_keys,
+        helper_removed,
+        closed_count,
+        process_env_warning,
+    );
+
+    Ok(json!({
+        "ok": true,
+        "configured": false,
+        "authMode": if process_env_warning { "process-env" } else { "unmanaged" },
+        "removedKeys": removed_keys,
+        "helperRemoved": helper_removed,
+        "processEnvWarning": process_env_warning,
+        "cliClosed": cli_closed,
+        "closedProcessCount": closed_count,
+        "message": message,
+    }))
+}
+
+/// 解除本工具对 CodeBuddy CLI 的认证托管，恢复 CLI 原生 `/login` 登录模式。
+pub fn detach_cli_auth() -> Result<Value, String> {
+    detach_cli_auth_with_close(
+        &settings_path(),
+        &rotate_dir(),
+        cfg!(windows),
+        close_running_codebuddy_cli,
+    )
 }
 
 /// 把 CodeBuddy CLI 的当前账号设为账号库中的目标账号（手动切换与自动轮换的唯一入口）。
@@ -2227,5 +2414,134 @@ mod tests {
         restore_file(&newly_created, None);
         assert!(!newly_created.exists());
         fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn probe_auth_rejection_matches_only_401_and_403() {
+        assert!(is_probe_auth_rejected(401));
+        assert!(is_probe_auth_rejected(403));
+        assert!(!is_probe_auth_rejected(0));
+        assert!(!is_probe_auth_rejected(200));
+        assert!(!is_probe_auth_rejected(404));
+        assert!(!is_probe_auth_rejected(429));
+        assert!(!is_probe_auth_rejected(500));
+    }
+
+    #[test]
+    fn strip_managed_cli_auth_removes_only_managed_entries_and_preserves_custom_config() {
+        let dir = Path::new("/home/tester/.codebuddy-rotate");
+        let mut settings = json!({
+            "apiKeyHelper": "/home/tester/.codebuddy-rotate/helper.cjs",
+            "trustedDirectories": ["/home/tester"],
+            "env": {
+                CODEBUDDY_AUTH_TOKEN: "SECRET_TOKEN",
+                CODEBUDDY_INTERNET_ENVIRONMENT: "public",
+                CODEBUDDY_BASE_URL: "https://www.codebuddy.ai/v2",
+                "HTTPS_PROXY": "http://127.0.0.1:7890"
+            }
+        });
+
+        let (removed, helper_removed) = strip_managed_cli_auth(&mut settings, dir, false);
+        assert!(helper_removed);
+        assert_eq!(
+            removed,
+            vec![
+                CODEBUDDY_AUTH_TOKEN.to_string(),
+                CODEBUDDY_INTERNET_ENVIRONMENT.to_string(),
+                CODEBUDDY_BASE_URL.to_string(),
+            ]
+        );
+        assert!(settings.get("apiKeyHelper").is_none());
+        assert_eq!(settings["trustedDirectories"][0], "/home/tester");
+        assert_eq!(settings["env"], json!({ "HTTPS_PROXY": "http://127.0.0.1:7890" }));
+    }
+
+    #[test]
+    fn strip_managed_cli_auth_preserves_custom_base_url_and_custom_helper() {
+        let dir = Path::new("/home/tester/.codebuddy-rotate");
+        let mut settings = json!({
+            "apiKeyHelper": "/usr/local/bin/my-custom-helper",
+            "env": {
+                CODEBUDDY_AUTH_TOKEN: "SECRET_TOKEN",
+                CODEBUDDY_BASE_URL: "https://custom-proxy.example.com/v1"
+            }
+        });
+
+        let (removed, helper_removed) = strip_managed_cli_auth(&mut settings, dir, false);
+        assert!(!helper_removed);
+        assert_eq!(removed, vec![CODEBUDDY_AUTH_TOKEN.to_string()]);
+        assert_eq!(settings["apiKeyHelper"], "/usr/local/bin/my-custom-helper");
+        assert_eq!(
+            settings["env"][CODEBUDDY_BASE_URL],
+            "https://custom-proxy.example.com/v1"
+        );
+    }
+
+    #[test]
+    fn detach_cli_auth_updates_settings_and_drops_empty_env() {
+        let test_dir = helper_test_dir();
+        let rotate = test_dir.join(".codebuddy-rotate");
+        let settings = test_dir.join(".codebuddy").join("settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        fs::write(
+            &settings,
+            json!({
+                "permissions": { "allow": [] },
+                "env": {
+                    CODEBUDDY_AUTH_TOKEN: "SECRET",
+                    CODEBUDDY_INTERNET_ENVIRONMENT: "internal"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let result = detach_cli_auth_with_close(&settings, &rotate, false, || (true, 2)).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["configured"], false);
+        assert_eq!(result["authMode"], "unmanaged");
+        assert_eq!(result["cliClosed"], true);
+        assert_eq!(result["closedProcessCount"], 2);
+        assert!(result["message"].as_str().unwrap().contains("2 个"));
+
+        let persisted = read_json_file(&settings).unwrap();
+        assert!(persisted.get("env").is_none());
+        assert_eq!(persisted["permissions"], json!({ "allow": [] }));
+
+        // 再次解除托管时已无托管项：不得再关闭正在运行的 CLI 进程。
+        let mut closed_again = false;
+        let second = detach_cli_auth_with_close(&settings, &rotate, false, || {
+            closed_again = true;
+            (true, 1)
+        })
+        .unwrap();
+        assert!(!closed_again);
+        assert_eq!(second["cliClosed"], false);
+        assert_eq!(second["closedProcessCount"], 0);
+        fs::remove_dir_all(test_dir).unwrap();
+    }
+
+    #[test]
+    fn strip_managed_cli_auth_handles_windows_case_insensitive_paths() {
+        let dir = Path::new(r"C:\Users\Tester\.codebuddy-rotate");
+        let mut settings = json!({
+            "apiKeyHelper": "c:/users/tester/.codebuddy-rotate/helper.cmd",
+            "env": {
+                CODEBUDDY_AUTH_TOKEN: "SECRET_TOKEN",
+                CODEBUDDY_INTERNET_ENVIRONMENT: "internal"
+            }
+        });
+
+        let (removed, helper_removed) = strip_managed_cli_auth(&mut settings, dir, true);
+        assert!(helper_removed);
+        assert_eq!(
+            removed,
+            vec![
+                CODEBUDDY_AUTH_TOKEN.to_string(),
+                CODEBUDDY_INTERNET_ENVIRONMENT.to_string(),
+            ]
+        );
+        assert!(settings.get("apiKeyHelper").is_none());
+        assert!(settings.get("env").is_none());
     }
 }

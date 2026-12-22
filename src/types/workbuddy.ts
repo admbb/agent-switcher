@@ -16,6 +16,11 @@ export interface WorkBuddyAccountMeta {
   isEnterprise?: boolean;
   enterpriseName?: string | null;
   authMode?: string | null;
+  expiresAt?: string | number | null;
+  refreshExpiresAt?: string | number | null;
+  refreshedAt?: string | number | null;
+  needsRelogin?: boolean;
+  needsReloginReason?: string | null;
   createdAt?: string | number | null;
   updatedAt?: string | number | null;
 }
@@ -33,12 +38,24 @@ export interface WorkBuddyDesktopStatus {
 }
 
 export interface CodeBuddyCliStatus {
+  configured?: boolean;
   authMode?: string;
+  environmentOverride?: boolean;
+  helperCurrent?: boolean;
+  migrationRequired?: boolean;
+  syncPending?: boolean;
+  syncInProgress?: boolean;
+  settingsPresent?: boolean;
+  helperPresent?: boolean;
+  helperSupportsAccountIds?: boolean;
+  activeIndex?: number | null;
+  activeAccountId?: string | null;
+  activeAccountName?: string | null;
+  activeAccountVariant?: string | null;
+  accountCount?: number;
   installed?: boolean;
   helperInstalled?: boolean;
   helperUpToDate?: boolean;
-  activeAccountId?: string | null;
-  activeAccountName?: string | null;
   activeVariant?: string | null;
   settingsPath?: string | null;
   statePath?: string | null;

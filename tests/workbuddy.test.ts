@@ -1,12 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   EXPIRING_SOON_WINDOW_MS,
   filterOfficialUsageByVariant,
   formatCredits,
   formatExpiryCountdown,
   getAccountTaskPolicy,
+  getCliStatusSummary,
+  getExpiringSoonCredits,
   isExpiringWithin7Days,
+  needsWorkBuddyRelogin,
   normalizeWorkBuddyVariant,
   sortWorkBuddyAccounts,
 } from "../src/lib/workbuddy.ts";
@@ -195,5 +202,107 @@ describe("WorkBuddy expiry highlight and 7-day priority sorting", () => {
     assert.equal(cnOnly.accounts.length, 1);
     assert.equal(cnOnly.requests.length, 1);
     assert.equal(cnOnly.models[0]?.model, "glm-5");
+  });
+});
+
+describe("CodeBuddy CLI status summary and relogin detection", () => {
+  it("maps actual backend cliStatus fields to clear UI states", () => {
+    const unmanaged = getCliStatusSummary({ configured: false, authMode: "unmanaged" });
+    assert.equal(unmanaged.needsSetup, true);
+    assert.equal(unmanaged.canDetach, false);
+    assert.equal(unmanaged.tone, "warn");
+
+    const envOverride = getCliStatusSummary({
+      configured: false,
+      authMode: "process-env",
+      environmentOverride: true,
+    });
+    assert.equal(envOverride.needsSetup, false);
+    assert.equal(envOverride.tone, "error");
+    assert.match(envOverride.warningText ?? "", /CODEBUDDY_AUTH_TOKEN/);
+
+    const syncPending = getCliStatusSummary({
+      configured: true,
+      authMode: "settings-env",
+      syncPending: true,
+    });
+    assert.equal(syncPending.needsSetup, true);
+    assert.equal(syncPending.canDetach, true);
+    assert.equal(syncPending.actionLabel, "更新 CLI 认证");
+
+    const syncInProgress = getCliStatusSummary({
+      configured: true,
+      authMode: "settings-env",
+      syncInProgress: true,
+    });
+    assert.equal(syncInProgress.needsSetup, false);
+    assert.equal(syncInProgress.canDetach, true);
+    assert.equal(syncInProgress.tone, "neutral");
+
+    const migration = getCliStatusSummary({
+      configured: true,
+      authMode: "api-key-helper",
+      migrationRequired: true,
+    });
+    assert.equal(migration.needsSetup, true);
+    assert.equal(migration.canDetach, true);
+
+    const healthy = getCliStatusSummary({
+      configured: true,
+      authMode: "settings-env",
+      activeAccountId: "acct-1",
+      activeAccountName: "demo@example.com",
+    });
+    assert.equal(healthy.needsSetup, false);
+    assert.equal(healthy.canDetach, true);
+    assert.equal(healthy.badgeText, "demo@example.com");
+    assert.equal(healthy.tone, "ok");
+  });
+
+  it("detects accounts requiring re-login", () => {
+    assert.equal(needsWorkBuddyRelogin({ needsRelogin: true }), true);
+    assert.equal(needsWorkBuddyRelogin({ needsRelogin: false }), false);
+    assert.equal(needsWorkBuddyRelogin({}), false);
+    assert.equal(needsWorkBuddyRelogin(null), false);
+  });
+
+  it("helper script prefers .wb-switch-plus and falls back to legacy .wb-switch", () => {
+    const helperPath = path.resolve("src-tauri/scripts/codebuddy-cli-helper.cjs");
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "wb-helper-test-"));
+    try {
+      const rotateDir = path.join(sandbox, ".codebuddy-rotate");
+      const legacyDir = path.join(sandbox, ".wb-switch");
+      const plusDir = path.join(sandbox, ".wb-switch-plus");
+      fs.mkdirSync(rotateDir, { recursive: true });
+      fs.mkdirSync(legacyDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(rotateDir, "state.json"),
+        JSON.stringify({ activeAccountId: "acct-1", active: 0 })
+      );
+      fs.writeFileSync(
+        path.join(legacyDir, "accounts.json"),
+        JSON.stringify([{ id: "acct-1", access_token: "LEGACY_TOKEN" }])
+      );
+
+      const env = {
+        ...process.env,
+        HOME: sandbox,
+        USERPROFILE: sandbox,
+        CODEBUDDY_ROTATE_DIR: rotateDir,
+        WB_SWITCH_ACCOUNTS_FILE: "",
+      };
+      const legacyOut = execFileSync(process.execPath, [helperPath], { env, encoding: "utf8" });
+      assert.equal(legacyOut.trim(), "Bearer LEGACY_TOKEN");
+
+      fs.mkdirSync(plusDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(plusDir, "accounts.json"),
+        JSON.stringify([{ id: "acct-1", access_token: "PLUS_TOKEN" }])
+      );
+      const plusOut = execFileSync(process.execPath, [helperPath], { env, encoding: "utf8" });
+      assert.equal(plusOut.trim(), "Bearer PLUS_TOKEN");
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });

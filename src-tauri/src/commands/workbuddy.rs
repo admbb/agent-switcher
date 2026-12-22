@@ -283,6 +283,15 @@ pub async fn wb_install_cli_helper(app: tauri::AppHandle) -> Result<Value, Strin
     Ok(result)
 }
 
+#[tauri::command]
+pub async fn wb_detach_cli_auth(app: tauri::AppHandle) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(codebuddy_cli::detach_cli_auth)
+        .await
+        .map_err(|e| e.to_string())??;
+    emit_workbuddy_updated(&app);
+    Ok(result)
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn wb_refresh_credits(
     app: tauri::AppHandle,

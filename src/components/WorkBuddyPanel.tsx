@@ -14,12 +14,14 @@ import {
   formatExpiryCountdown,
   formatExpiryDate,
   getAccountTaskPolicy,
+  getCliStatusSummary,
   getExpiringSoonCredits,
   getWorkBuddyAccountLabel,
   isCheckedInToday,
   isCliActiveAccount,
   isDesktopActiveAccount,
   isExpiringWithin7Days,
+  needsWorkBuddyRelogin,
   normalizeWorkBuddyVariant,
   sortWorkBuddyAccounts,
   type WorkBuddySortMode,
@@ -46,6 +48,7 @@ interface WorkBuddyPanelProps {
   onRefreshStatistics: () => Promise<unknown>;
   onSwitchAccount: (accountId: string, target: WorkBuddyTarget) => Promise<unknown>;
   onInstallCliHelper: () => Promise<unknown>;
+  onDetachCliAuth?: () => Promise<unknown>;
   onDeleteAccount: (accountId: string) => Promise<unknown>;
   onCheckinAccount: (accountId: string) => Promise<unknown>;
   onCheckinAll: (variant?: WorkBuddyVariant) => Promise<unknown>;
@@ -76,6 +79,12 @@ function maskText(text: string): string {
   return `${text.slice(0, 2)}***${text.slice(-2)}`;
 }
 
+function resultMessage(res: unknown): string | null {
+  if (!res || typeof res !== "object") return null;
+  const msg = (res as Record<string, unknown>).message;
+  return typeof msg === "string" && msg.trim().length > 0 ? msg.trim() : null;
+}
+
 export function WorkBuddyPanel({
   snapshot,
   loading,
@@ -94,6 +103,7 @@ export function WorkBuddyPanel({
   onRefreshStatistics,
   onSwitchAccount,
   onInstallCliHelper,
+  onDetachCliAuth,
   onDeleteAccount,
   onCheckinAccount,
   onCheckinAll,
@@ -154,10 +164,13 @@ export function WorkBuddyPanel({
   }, [variantAccounts, snapshot.creditsById]);
 
   const activeDesktopStatus = variant === "cn" ? snapshot.cnStatus : snapshot.aiStatus;
-  const cliNeedsHelper =
-    target === "cli" &&
-    snapshot.cliStatus &&
-    snapshot.cliStatus.helperInstalled === false;
+  const cliSummary = useMemo(
+    () => getCliStatusSummary(snapshot.cliStatus),
+    [snapshot.cliStatus]
+  );
+  const showCliBanner =
+    target === "cli" && (cliSummary.warningText !== null || cliSummary.needsSetup);
+  const [detachConfirm, setDetachConfirm] = useState(false);
 
   const withBusy = async (key: string, action: () => Promise<void>) => {
     setBusyKey(key);
@@ -273,12 +286,27 @@ export function WorkBuddyPanel({
               {activeDesktopStatus?.running ? "桌面端运行中" : "桌面端未运行"}
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
-              CLI：{snapshot.cliStatus?.authMode === "unmanaged"
-                ? "未托管 · 遇到 401 请在 CodeBuddy 中执行 /login"
-                : snapshot.cliStatus?.authMode === "process-env"
-                  ? "环境变量覆盖登录"
-                  : snapshot.cliStatus?.activeAccountName || "未指定账号"}
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                cliSummary.tone === "error"
+                  ? "border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-900/30 dark:text-red-300"
+                  : cliSummary.tone === "warn"
+                    ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
+                    : "border-gray-200 bg-gray-50 text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  cliSummary.tone === "error"
+                    ? "bg-red-500"
+                    : cliSummary.tone === "warn"
+                      ? "bg-amber-500"
+                      : cliSummary.tone === "ok"
+                        ? "bg-emerald-500"
+                        : "bg-gray-400"
+                }`}
+              />
+              CLI：{cliSummary.badgeText}
             </span>
           )}
         </div>
@@ -343,24 +371,105 @@ export function WorkBuddyPanel({
         </div>
       </div>
 
-      {/* CLI Helper Notice */}
-      {cliNeedsHelper && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200">
+      {/* CLI Status / Setup / Detach Notice */}
+      {showCliBanner && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+            cliSummary.tone === "error"
+              ? "border-red-200 bg-red-50 text-red-900 dark:border-red-800/70 dark:bg-red-950/30 dark:text-red-200"
+              : cliSummary.tone === "neutral"
+                ? "border-gray-200 bg-gray-50 text-gray-700 dark:border-gray-700 dark:bg-gray-800/60 dark:text-gray-200"
+                : "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/30 dark:text-amber-200"
+          }`}
+        >
+          <span>{cliSummary.warningText}</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {cliSummary.needsSetup && (
+              <button
+                type="button"
+                disabled={busyKey === "install-cli"}
+                onClick={() =>
+                  void withBusy("install-cli", async () => {
+                    const res = await onInstallCliHelper();
+                    onToast(resultMessage(res) ?? "CodeBuddy CLI 认证配置已更新。");
+                  })
+                }
+                className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {busyKey === "install-cli" ? "处理中..." : cliSummary.actionLabel}
+              </button>
+            )}
+            {cliSummary.canDetach && onDetachCliAuth && (
+              <button
+                type="button"
+                disabled={busyKey === "detach-cli"}
+                onClick={() => {
+                  if (!detachConfirm) {
+                    setDetachConfirm(true);
+                    setTimeout(() => setDetachConfirm(false), 3000);
+                    return;
+                  }
+                  void withBusy("detach-cli", async () => {
+                    const res = await onDetachCliAuth();
+                    setDetachConfirm(false);
+                    onToast(
+                      resultMessage(res) ??
+                        "已解除 CodeBuddy CLI 托管，请新开会话执行 /login。"
+                    );
+                  });
+                }}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  detachConfirm
+                    ? "bg-red-600 text-white hover:bg-red-700"
+                    : "border border-current/25 bg-white/70 hover:bg-white dark:bg-gray-900/50 dark:hover:bg-gray-900"
+                }`}
+              >
+                {busyKey === "detach-cli"
+                  ? "解除中..."
+                  : detachConfirm
+                    ? "确认解除托管"
+                    : "解除托管（用 /login）"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Quick Detach action when CLI is managed and healthy */}
+      {target === "cli" && !showCliBanner && cliSummary.canDetach && onDetachCliAuth && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-gray-50/70 px-3.5 py-2 text-xs text-gray-600 dark:border-gray-800 dark:bg-gray-900/60 dark:text-gray-300">
           <span>
-            尚未检测到 CodeBuddy CLI 切号 Helper，安装后即可直接热切换 CLI 账号并启用自动轮换。
+            当前由 Agent Switcher 托管 CodeBuddy CLI 认证（如遇 401 且刷新无效，请先重新授权或解除托管改用原生 /login）。
           </span>
           <button
             type="button"
-            disabled={busyKey === "install-cli"}
-            onClick={() =>
-              void withBusy("install-cli", async () => {
-                await onInstallCliHelper();
-                onToast("CodeBuddy CLI Helper 已安装就绪。");
-              })
-            }
-            className="shrink-0 rounded-lg bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            disabled={busyKey === "detach-cli"}
+            onClick={() => {
+              if (!detachConfirm) {
+                setDetachConfirm(true);
+                setTimeout(() => setDetachConfirm(false), 3000);
+                return;
+              }
+              void withBusy("detach-cli", async () => {
+                const res = await onDetachCliAuth();
+                setDetachConfirm(false);
+                onToast(
+                  resultMessage(res) ??
+                    "已解除 CodeBuddy CLI 托管，请新开会话执行 /login。"
+                );
+              });
+            }}
+            className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+              detachConfirm
+                ? "bg-red-600 text-white hover:bg-red-700"
+                : "border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+            }`}
           >
-            {busyKey === "install-cli" ? "安装中..." : "一键安装 Helper"}
+            {busyKey === "detach-cli"
+              ? "解除中..."
+              : detachConfirm
+                ? "确认解除托管"
+                : "解除托管（用 /login）"}
           </button>
         </div>
       )}
@@ -435,6 +544,8 @@ export function WorkBuddyPanel({
             const desktopActive = isDesktopActiveAccount(acc, snapshot.cnStatus, snapshot.aiStatus);
             const cliActive = isCliActiveAccount(acc, snapshot.cliStatus);
             const isTargetActive = target === "cli" ? cliActive : desktopActive;
+            const reloginRequired = needsWorkBuddyRelogin(acc);
+            const cliSwitchBlocked = target === "cli" && reloginRequired;
 
             const credit = snapshot.creditsById[acc.id];
             const expiringSoon = isExpiringWithin7Days(credit);
@@ -469,11 +580,13 @@ export function WorkBuddyPanel({
               <div
                 key={acc.id}
                 className={`rounded-xl border p-4 transition-all ${
-                  expiringSoon
-                    ? "border-amber-300 bg-amber-50/30 dark:border-amber-700/80 dark:bg-amber-950/15"
-                    : isTargetActive
-                      ? "border-gray-900 bg-white shadow-sm dark:border-gray-200 dark:bg-gray-900"
-                      : "border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
+                  reloginRequired
+                    ? "border-red-300 bg-red-50/30 dark:border-red-800/80 dark:bg-red-950/15"
+                    : expiringSoon
+                      ? "border-amber-300 bg-amber-50/30 dark:border-amber-700/80 dark:bg-amber-950/15"
+                      : isTargetActive
+                        ? "border-gray-900 bg-white shadow-sm dark:border-gray-200 dark:bg-gray-900"
+                        : "border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900"
                 }`}
               >
                 {/* Top Header */}
@@ -501,6 +614,11 @@ export function WorkBuddyPanel({
                           CLI 当前
                         </span>
                       )}
+                      {reloginRequired && (
+                        <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 dark:bg-red-900/40 dark:text-red-300">
+                          需重新登录
+                        </span>
+                      )}
                     </div>
                     {emailText && emailText !== label && (
                       <p className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
@@ -524,30 +642,40 @@ export function WorkBuddyPanel({
                   <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      disabled={busyKey !== null || isTargetActive}
+                      disabled={busyKey !== null || isTargetActive || cliSwitchBlocked}
+                      title={
+                        cliSwitchBlocked
+                          ? acc.needsReloginReason || "授权已失效，请点击「+ 添加账号」重新登录"
+                          : undefined
+                      }
                       onClick={() =>
                         void withBusy(`switch-${acc.id}`, async () => {
-                          await onSwitchAccount(acc.id, target);
+                          const res = await onSwitchAccount(acc.id, target);
                           onToast(
-                            target === "cli"
-                              ? `已切换 CodeBuddy CLI 至 ${labelRaw}。`
-                              : `已切换 WorkBuddy 至 ${labelRaw}。`
+                            resultMessage(res) ??
+                              (target === "cli"
+                                ? `已切换 CodeBuddy CLI 至 ${labelRaw}。`
+                                : `已切换 WorkBuddy 至 ${labelRaw}。`)
                           );
                         })
                       }
                       className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-50 ${
                         isTargetActive
                           ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
-                          : "bg-gray-900 text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-gray-200"
+                          : cliSwitchBlocked
+                            ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300"
+                            : "bg-gray-900 text-white hover:bg-gray-800 dark:bg-gray-100 dark:text-gray-900 dark:hover:bg-gray-200"
                       }`}
                     >
                       {busyKey === `switch-${acc.id}`
                         ? "切换中..."
                         : isTargetActive
                           ? "当前使用"
-                          : target === "cli"
-                            ? "切至 CLI"
-                            : "切至桌面端"}
+                          : cliSwitchBlocked
+                            ? "需重登"
+                            : target === "cli"
+                              ? "切至 CLI"
+                              : "切至桌面端"}
                     </button>
                     <button
                       type="button"
@@ -588,6 +716,22 @@ export function WorkBuddyPanel({
                     </button>
                   </div>
                 </div>
+
+                {/* Auth Expiry / Revocation Warning */}
+                {reloginRequired && (
+                  <div className="mt-2.5 flex items-start justify-between gap-2 rounded-lg border border-red-200 bg-red-50/80 px-2.5 py-2 text-[11px] text-red-800 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">
+                    <span className="min-w-0 break-words">
+                      授权已失效：{acc.needsReloginReason || "Token 已被吊销或过期，请重新 OAuth 登录"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenAddModal}
+                      className="shrink-0 rounded bg-red-600 px-2 py-0.5 font-semibold text-white hover:bg-red-700"
+                    >
+                      重新登录
+                    </button>
+                  </div>
+                )}
 
                 {/* Credits & Expiry Section */}
                 <div className="mt-3 border-t border-gray-100 pt-2.5 dark:border-gray-800">
