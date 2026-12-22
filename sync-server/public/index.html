@@ -101,7 +101,7 @@
     .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
     .grid { display: grid; gap: 14px; }
     .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
-    .usage-provider-grid { grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); }
+    .usage-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .provider-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
     .meta-strip-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); margin-bottom: 14px; }
     .card {
@@ -1040,7 +1040,11 @@
           : `仅查看 ${device?.deviceName || "单设备"}`;
       }
 
-      document.getElementById("usageSummary").innerHTML = PROVIDERS.map(({ key, name }) => {
+      const SUMMARY_PROVIDERS = [
+        { key: "antigravity", name: "Antigravity" },
+        { key: "codex", name: "Codex" },
+      ];
+      document.getElementById("usageSummary").innerHTML = SUMMARY_PROVIDERS.map(({ key, name }) => {
         const allAccounts = state.telemetry?.providers?.[key]?.accounts || [];
         if (isAll) {
           const activeById = new Map();
