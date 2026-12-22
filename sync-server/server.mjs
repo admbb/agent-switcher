@@ -194,6 +194,23 @@ function sanitizeTelemetryAccount(acc) {
   };
 }
 
+function sanitizeTokenTotals(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const totals = {};
+  for (const key of ["inputTokens", "outputTokens", "thinkingTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"]) {
+    const value = raw[key];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+    totals[key] = value;
+  }
+  return totals;
+}
+
+function sanitizeModelName(raw) {
+  const name = String(raw ?? "").trim();
+  if (!name) return "";
+  return name.slice(0, 128);
+}
+
 function sanitizeTokenUsage(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const result = {};
@@ -202,16 +219,52 @@ function sanitizeTokenUsage(raw) {
     if (!report || typeof report !== "object") continue;
     const daily = Array.isArray(report.daily) ? report.daily.slice(-31).flatMap(point => {
       if (!point || typeof point.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(point.date)) return [];
-      const totals = {};
-      for (const key of ["inputTokens", "outputTokens", "thinkingTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"]) {
-        const value = point.totals?.[key];
-        if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return [];
-        totals[key] = value;
-      }
+      const totals = sanitizeTokenTotals(point.totals);
+      if (!totals) return [];
       return [{ date: point.date, totals }];
     }) : [];
-    result[name] = { available: report.available === true, daily,
-      generatedAt: Number.isFinite(report.generatedAt) ? report.generatedAt : null };
+    const byModel = Array.isArray(report.byModel) ? report.byModel.slice(0, 64).flatMap(row => {
+      if (!row || typeof row !== "object") return [];
+      const model = sanitizeModelName(row.model);
+      const totals = sanitizeTokenTotals(row.totals);
+      if (!model || !totals) return [];
+      return [{
+        model,
+        turnCount: Number.isSafeInteger(row.turnCount) && row.turnCount >= 0 ? row.turnCount : 0,
+        sessionCount: Number.isSafeInteger(row.sessionCount) && row.sessionCount >= 0 ? row.sessionCount : 0,
+        totals,
+      }];
+    }) : [];
+    let dailyByModel = null;
+    if (report.dailyByModel && typeof report.dailyByModel === "object" && !Array.isArray(report.dailyByModel)) {
+      const dateEntries = Object.entries(report.dailyByModel)
+        .filter(([date]) => /^\d{4}-\d{2}-\d{2}$/.test(date))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(-31);
+      const cleaned = {};
+      for (const [date, modelsMap] of dateEntries) {
+        if (!modelsMap || typeof modelsMap !== "object" || Array.isArray(modelsMap)) continue;
+        const perDate = {};
+        let count = 0;
+        for (const [rawModel, rawTotals] of Object.entries(modelsMap)) {
+          if (count >= 40) break;
+          const model = sanitizeModelName(rawModel);
+          const totals = sanitizeTokenTotals(rawTotals);
+          if (!model || !totals) continue;
+          perDate[model] = totals;
+          count += 1;
+        }
+        if (count > 0) cleaned[date] = perDate;
+      }
+      if (Object.keys(cleaned).length > 0) dailyByModel = cleaned;
+    }
+    result[name] = {
+      available: report.available === true,
+      daily,
+      ...(byModel.length > 0 ? { byModel } : {}),
+      ...(dailyByModel ? { dailyByModel } : {}),
+      generatedAt: Number.isFinite(report.generatedAt) ? report.generatedAt : null,
+    };
   }
   return result;
 }
@@ -469,12 +522,54 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
 
   const perDevice = [];
   let reportingDeviceCount = 0;
+  let modelDataDeviceCount = 0;
+  let modelFallbackDevices = 0;
+  const modelAgg = new Map();
+
+  const recordModelTotals = (modelName, agentKey, deviceId, totals) => {
+    const name = sanitizeModelName(modelName);
+    if (!name) return;
+    if (!modelAgg.has(name)) {
+      modelAgg.set(name, {
+        model: name,
+        totals: emptyTokenTotals(),
+        agents: new Set(),
+        deviceIds: new Set(),
+        byAgent: {
+          antigravity: emptyTokenTotals(),
+          codex: emptyTokenTotals(),
+        },
+      });
+    }
+    const entry = modelAgg.get(name);
+    entry.agents.add(agentKey);
+    entry.deviceIds.add(deviceId);
+    addTokenTotals(entry.totals, totals);
+    addTokenTotals(entry.byAgent[agentKey], totals);
+  };
 
   for (const dev of deviceEntries) {
     const reports = dev.tokenUsage;
     const devAgentTotals = {};
     let devAvailable = false;
+    let devHasModelData = false;
     const devTotal = emptyTokenTotals();
+    const devModelMap = new Map();
+
+    const addDevModel = (modelName, agentKey, totals) => {
+      const name = sanitizeModelName(modelName);
+      if (!name) return;
+      if (!devModelMap.has(name)) {
+        devModelMap.set(name, {
+          model: name,
+          totals: emptyTokenTotals(),
+          agents: new Set(),
+        });
+      }
+      const row = devModelMap.get(name);
+      row.agents.add(agentKey);
+      addTokenTotals(row.totals, totals);
+    };
 
     for (const agentKey of agentKeys) {
       const report = reports?.[agentKey];
@@ -491,19 +586,50 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
           addTokenTotals(agents[agentKey].dailyByDate.get(point.date), point.totals);
         }
         addTokenTotals(devTotal, totals);
+
+        if (report.dailyByModel && typeof report.dailyByModel === "object") {
+          devHasModelData = true;
+          for (const date of dates) {
+            const perDate = report.dailyByModel[date];
+            if (!perDate || typeof perDate !== "object") continue;
+            for (const [modelName, modelTotals] of Object.entries(perDate)) {
+              recordModelTotals(modelName, agentKey, dev.deviceId, modelTotals);
+              addDevModel(modelName, agentKey, modelTotals);
+            }
+          }
+        } else if (safeDays >= 30 && Array.isArray(report.byModel) && report.byModel.length > 0) {
+          devHasModelData = true;
+          modelFallbackDevices += 1;
+          for (const row of report.byModel) {
+            if (!row?.model || !row?.totals) continue;
+            recordModelTotals(row.model, agentKey, dev.deviceId, row.totals);
+            addDevModel(row.model, agentKey, row.totals);
+          }
+        }
       }
       devAgentTotals[agentKey] = { available, totals };
     }
 
     if (devAvailable) reportingDeviceCount += 1;
+    if (devHasModelData) modelDataDeviceCount += 1;
+    const devModels = Array.from(devModelMap.values())
+      .map((row) => ({
+        model: row.model,
+        agents: Array.from(row.agents).sort(),
+        totals: row.totals,
+      }))
+      .sort((a, b) => b.totals.totalTokens - a.totals.totalTokens);
+
     perDevice.push({
       deviceId: dev.deviceId,
       deviceName: dev.deviceName,
       online: dev.online,
       reported: Boolean(reports),
       available: devAvailable,
+      hasModelData: devHasModelData,
       totals: devTotal,
       agents: devAgentTotals,
+      models: devModels,
     });
   }
 
@@ -531,6 +657,27 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
     };
   }
 
+  const modelsTotal = Array.from(modelAgg.values()).reduce(
+    (sum, item) => sum + item.totals.totalTokens,
+    0
+  );
+  const models = Array.from(modelAgg.values())
+    .map((item) => ({
+      model: item.model,
+      agents: Array.from(item.agents).sort(),
+      reportingDevices: item.deviceIds.size,
+      totals: item.totals,
+      sharePct:
+        modelsTotal > 0 ? Math.round((item.totals.totalTokens / modelsTotal) * 1000) / 10 : 0,
+      byAgent: item.byAgent,
+    }))
+    .sort((a, b) => {
+      if (b.totals.totalTokens !== a.totals.totalTokens) {
+        return b.totals.totalTokens - a.totals.totalTokens;
+      }
+      return a.model.localeCompare(b.model);
+    });
+
   return {
     ok: true,
     updatedAt: telemetry.updatedAt,
@@ -543,6 +690,9 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
     tokenUsage: {
       totals: combinedTotals,
       agents: formattedAgents,
+      modelDataDevices: modelDataDeviceCount,
+      modelFallbackDevices,
+      models,
       devices: perDevice,
     },
   };

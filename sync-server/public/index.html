@@ -298,6 +298,30 @@
       gap: 8px;
       font-size: 12px;
     }
+    .model-list {
+      margin-top: 12px;
+      display: grid;
+      gap: 8px;
+    }
+    .model-row {
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: grid;
+      gap: 6px;
+    }
+    .model-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      word-break: break-all;
+    }
+    .model-filter-btn.active {
+      background: var(--primary);
+      color: var(--primary-fg);
+      border-color: var(--primary);
+    }
   </style>
 </head>
 <body>
@@ -492,6 +516,7 @@
       selectedDevice: "",
       usageDevice: ALL_DEVICES_KEY,
       tokenView: "stacked",
+      modelFilter: "all",
       summary: null,
       telemetry: null,
       devicesData: null,
@@ -1030,16 +1055,174 @@
         }).join("")}
       </div>` : "";
 
+      // Model breakdown aggregation across selected device(s)
+      const modelMap = new Map();
+      let modelDataDevices = 0;
+      let modelFallbackDevices = 0;
+      let modelMissingDailyDevices = 0;
+      for (const dev of targetDevices) {
+        let devHasModel = false;
+        for (const agent of agents) {
+          const report = dev?.tokenUsage?.[agent.key];
+          if (report?.available !== true) continue;
+          if (report.dailyByModel && typeof report.dailyByModel === "object") {
+            devHasModel = true;
+            for (const day of dates) {
+              const perDate = report.dailyByModel[day];
+              if (!perDate || typeof perDate !== "object") continue;
+              for (const [rawModel, rawTotals] of Object.entries(perDate)) {
+                const name = String(rawModel || "").trim();
+                if (!name || !rawTotals) continue;
+                if (!modelMap.has(name)) {
+                  modelMap.set(name, {
+                    model: name,
+                    totals: emptyTotals(),
+                    agents: new Set(),
+                    deviceIds: new Set(),
+                    byAgent: { antigravity: emptyTotals(), codex: emptyTotals() },
+                  });
+                }
+                const entry = modelMap.get(name);
+                entry.agents.add(agent.key);
+                entry.deviceIds.add(dev.deviceId);
+                addTotals(entry.totals, rawTotals);
+                addTotals(entry.byAgent[agent.key], rawTotals);
+              }
+            }
+          } else if (Array.isArray(report.byModel) && report.byModel.length > 0) {
+            if (days >= 30) {
+              devHasModel = true;
+              modelFallbackDevices += 1;
+              for (const row of report.byModel) {
+                const name = String(row?.model || "").trim();
+                if (!name || !row?.totals) continue;
+                if (!modelMap.has(name)) {
+                  modelMap.set(name, {
+                    model: name,
+                    totals: emptyTotals(),
+                    agents: new Set(),
+                    deviceIds: new Set(),
+                    byAgent: { antigravity: emptyTotals(), codex: emptyTotals() },
+                  });
+                }
+                const entry = modelMap.get(name);
+                entry.agents.add(agent.key);
+                entry.deviceIds.add(dev.deviceId);
+                addTotals(entry.totals, row.totals);
+                addTotals(entry.byAgent[agent.key], row.totals);
+              }
+            } else {
+              modelMissingDailyDevices += 1;
+            }
+          }
+        }
+        if (devHasModel) modelDataDevices += 1;
+      }
+
+      const activeModelFilter = ["all", "antigravity", "codex"].includes(state.modelFilter)
+        ? state.modelFilter
+        : "all";
+      const allModelRows = Array.from(modelMap.values())
+        .map(item => ({
+          ...item,
+          agentsList: Array.from(item.agents).sort(),
+          displayTotals: activeModelFilter === "all" ? item.totals : item.byAgent[activeModelFilter],
+        }))
+        .filter(item => activeModelFilter === "all" || item.agents.has(activeModelFilter))
+        .sort((a, b) => {
+          if (b.displayTotals.totalTokens !== a.displayTotals.totalTokens) {
+            return b.displayTotals.totalTokens - a.displayTotals.totalTokens;
+          }
+          return a.model.localeCompare(b.model);
+        });
+
+      const filteredModelTotal = allModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
+      const modelFilterButtons = [
+        { key: "all", label: "全部模型" },
+        { key: "antigravity", label: "Antigravity" },
+        { key: "codex", label: "Codex" },
+      ].map(opt => `<button type="button" class="btn sm model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("");
+
+      const modelBodyHtml = modelDataDevices === 0
+        ? `<div class="muted" style="padding:10px 0">${modelMissingDailyDevices > 0 ? "部分设备仅上报了 30 天模型汇总，请切换到「30天」查看或升级桌面端客户端以支持按天模型统计。" : "暂无模型分类数据（升级桌面端客户端并完成一次状态上报后自动展示）。"}</div>`
+        : allModelRows.length === 0
+          ? '<div class="muted" style="padding:10px 0">当前筛选条件下暂无模型用量</div>'
+          : allModelRows.map(row => {
+              const tot = row.displayTotals;
+              const pct = filteredModelTotal > 0 ? (tot.totalTokens / filteredModelTotal) * 100 : 0;
+              const agTot = row.byAgent.antigravity.totalTokens;
+              const cxTot = row.byAgent.codex.totalTokens;
+              const barAgPct = activeModelFilter === "codex"
+                ? 0
+                : activeModelFilter === "antigravity"
+                  ? pct
+                  : filteredModelTotal > 0 ? (agTot / filteredModelTotal) * 100 : 0;
+              const barCxPct = activeModelFilter === "antigravity"
+                ? 0
+                : activeModelFilter === "codex"
+                  ? pct
+                  : filteredModelTotal > 0 ? (cxTot / filteredModelTotal) * 100 : 0;
+              const agentBadges = row.agentsList.map(k => {
+                const meta = agents.find(a => a.key === k);
+                return `<span class="badge" style="gap:4px"><span class="token-dot" style="background:${meta?.color || "#94a3b8"}"></span>${esc(meta?.label || k)}</span>`;
+              }).join("");
+              return `<div class="model-row">
+                <div class="usage-device-meta">
+                  <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+                    <span class="model-name">${esc(row.model)}</span>
+                    ${agentBadges}
+                    ${isAll ? `<span class="badge">${row.deviceIds.size}台</span>` : ""}
+                  </span>
+                  <span style="font-variant-numeric:tabular-nums;white-space:nowrap">
+                    <b title="${esc(tot.totalTokens.toLocaleString())}">${esc(compact(tot.totalTokens))}</b>
+                    <span class="muted">(${pct.toFixed(1)}%)</span>
+                  </span>
+                </div>
+                <div class="usage-device-bar">
+                  <div style="width:${barAgPct}%;background:#6366f1;height:100%"></div>
+                  <div style="width:${barCxPct}%;background:#10b981;height:100%"></div>
+                </div>
+                <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap">
+                  <span title="${esc(tot.inputTokens.toLocaleString())}">输入 ${esc(compact(tot.inputTokens))}</span>
+                  <span title="${esc(tot.outputTokens.toLocaleString())}">输出 ${esc(compact(tot.outputTokens))}</span>
+                  <span title="${esc(tot.cacheReadTokens.toLocaleString())}">缓存读 ${esc(compact(tot.cacheReadTokens))}</span>
+                  <span title="${esc(tot.cacheWriteTokens.toLocaleString())}">缓存写 ${esc(compact(tot.cacheWriteTokens))}</span>
+                  <span title="${esc(tot.thinkingTokens.toLocaleString())}">推理 ${esc(compact(tot.thinkingTokens))}</span>
+                </div>
+              </div>`;
+            }).join("");
+
+      const modelHintParts = [];
+      if (isAll && modelDataDevices > 0) modelHintParts.push(`含 ${modelDataDevices}/${allDevices.length} 台设备`);
+      if (allModelRows.length > 0) modelHintParts.push(`${allModelRows.length} 个模型`);
+      if (modelFallbackDevices > 0) modelHintParts.push(`含旧版30天口径`);
+      const modelsSectionHtml = `<div class="model-list">
+        <div class="row" style="justify-content:space-between;gap:8px">
+          <div class="row" style="gap:6px">
+            <strong style="font-size:12px">模型分类汇总</strong>
+            ${modelHintParts.length ? `<span class="badge">${esc(modelHintParts.join(" · "))}</span>` : ""}
+          </div>
+          <div class="row" style="gap:4px">${modelFilterButtons}</div>
+        </div>
+        ${modelBodyHtml}
+      </div>`;
+
       const footnote = isAll
         ? `紫色 Antigravity · 绿色 Codex · 已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
         : "紫色 Antigravity · 绿色 Codex · 当前仅查看单设备，切回「全部设备总汇总」可查看总用量";
 
-      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml + perDeviceHtml +
+      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml + modelsSectionHtml + perDeviceHtml +
         `<div class="muted" style="margin-top:8px">${footnote}</div>`;
 
       container.querySelectorAll("[data-token-view]").forEach((btn) => {
         btn.onclick = () => {
           state.tokenView = btn.getAttribute("data-token-view") || "stacked";
+          renderTokenSummary(device, allDevices, isAll);
+        };
+      });
+      container.querySelectorAll("[data-model-filter]").forEach((btn) => {
+        btn.onclick = () => {
+          state.modelFilter = btn.getAttribute("data-model-filter") || "all";
           renderTokenSummary(device, allDevices, isAll);
         };
       });

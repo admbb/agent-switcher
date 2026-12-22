@@ -716,6 +716,119 @@ test("all-devices usage summary aggregates providers and token usage across devi
     assert.ok(webHtml.includes("ALL_DEVICES_KEY"));
     assert.ok(webHtml.includes("全部设备总汇总"));
     assert.ok(webHtml.includes("各设备 Token 用量明细"));
+    assert.ok(webHtml.includes("模型分类汇总"));
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("model usage breakdown aggregates dailyByModel across devices and supports 30d byModel fallback", async () => {
+  const ctx = await startTestServer();
+  const writeHeaders = {
+    Authorization: "Bearer test-secret-token-123",
+    "Content-Type": "application/json",
+  };
+  const readHeaders = { Authorization: "Bearer readonly-ha-token-456" };
+  const now = new Date();
+  const dayKey = (offsetDays) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0"),
+    ].join("-");
+  };
+  const today = dayKey(0);
+  const yesterday = dayKey(-1);
+  const makeTotals = (input, output, thinking = 0, cacheRead = 0, cacheWrite = 0) => ({
+    inputTokens: input,
+    outputTokens: output,
+    thinkingTokens: thinking,
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: cacheWrite,
+    totalTokens: input + output + thinking + cacheRead + cacheWrite,
+  });
+
+  try {
+    // Device A: dailyByModel for both codex and antigravity
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        deviceId: "pc-a",
+        deviceName: "Work-PC",
+        providers: {},
+        tokenUsage: {
+          codex: {
+            available: true,
+            daily: [
+              { date: yesterday, totals: makeTotals(100, 20) },
+              { date: today, totals: makeTotals(200, 40) },
+            ],
+            dailyByModel: {
+              [yesterday]: { "gpt-5.4": makeTotals(100, 20) },
+              [today]: { "gpt-5.4": makeTotals(150, 30), "gpt-5.4-mini": makeTotals(50, 10) },
+            },
+          },
+          antigravity: {
+            available: true,
+            daily: [{ date: today, totals: makeTotals(80, 20) }],
+            dailyByModel: {
+              [today]: { "claude-sonnet-4": makeTotals(80, 20) },
+              "bad-date": { "should-skip": makeTotals(999, 0) },
+            },
+          },
+        },
+      }),
+    });
+
+    // Device B: overlapping gpt-5.4 in dailyByModel + legacy byModel-only for antigravity
+    await fetch(`${ctx.baseUrl}/api/v1/telemetry/report`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        deviceId: "pc-b",
+        deviceName: "Laptop",
+        providers: {},
+        tokenUsage: {
+          codex: {
+            available: true,
+            daily: [{ date: today, totals: makeTotals(300, 50) }],
+            dailyByModel: {
+              [today]: { "gpt-5.4": makeTotals(300, 50) },
+            },
+          },
+          antigravity: {
+            available: true,
+            daily: [{ date: today, totals: makeTotals(40, 10) }],
+            byModel: [{ model: "gemini-2.5-pro", turnCount: 2, sessionCount: 1, totals: makeTotals(40, 10) }],
+          },
+        },
+      }),
+    });
+
+    // 1-day summary: only today's dailyByModel counted; legacy byModel NOT mixed into 1d
+    const s1 = await (await fetch(`${ctx.baseUrl}/api/v1/usage/summary?days=1`, { headers: readHeaders })).json();
+    assert.equal(s1.tokenUsage.modelFallbackDevices, 0);
+    assert.deepEqual(
+      s1.tokenUsage.models.map((m) => [m.model, m.totals.totalTokens, m.reportingDevices]),
+      [
+        ["gpt-5.4", 530, 2],
+        ["claude-sonnet-4", 100, 1],
+        ["gpt-5.4-mini", 60, 1],
+      ]
+    );
+    assert.ok(!JSON.stringify(s1).includes("should-skip"));
+
+    // 7-day summary: includes yesterday's gpt-5.4 (120) -> 650
+    const s7 = await (await fetch(`${ctx.baseUrl}/api/v1/usage/summary?days=7`, { headers: readHeaders })).json();
+    assert.equal(s7.tokenUsage.models.find((m) => m.model === "gpt-5.4").totals.totalTokens, 650);
+
+    // 30-day summary: also includes legacy byModel-only gemini-2.5-pro from pc-b
+    const s30 = await (await fetch(`${ctx.baseUrl}/api/v1/usage/summary?days=30`, { headers: readHeaders })).json();
+    assert.equal(s30.tokenUsage.modelFallbackDevices, 1);
+    assert.equal(s30.tokenUsage.models.find((m) => m.model === "gemini-2.5-pro").totals.totalTokens, 50);
+    assert.equal(s30.tokenUsage.devices.find((d) => d.deviceId === "pc-a").models.length, 3);
   } finally {
     await ctx.close();
   }

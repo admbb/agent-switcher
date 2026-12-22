@@ -11,7 +11,7 @@
 //!   endpoints or proxy request logs, deduplicating snapshots and tracking `input`,
 //!   `cached_input`, `output`, and `reasoning_output` tokens.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -93,6 +93,8 @@ pub struct LocalTokenUsageReport {
     pub totals: LocalTokenTotals,
     pub daily: Vec<LocalDailyTokenPoint>,
     pub by_model: Vec<LocalModelTokenRow>,
+    #[serde(default)]
+    pub daily_by_model: BTreeMap<String, BTreeMap<String, LocalTokenTotals>>,
     pub sessions: Vec<LocalSessionTokenRow>,
     pub note: Option<String>,
 }
@@ -605,6 +607,7 @@ pub fn scan_antigravity_local_usage_in(data_dir: &Path, preset: &str) -> LocalTo
             totals: LocalTokenTotals::default(),
             daily: Vec::new(),
             by_model: Vec::new(),
+            daily_by_model: BTreeMap::new(),
             sessions: Vec::new(),
             note: Some("未在本机找到 ~/.gemini/antigravity/conversations 会话数据库".to_string()),
         };
@@ -615,6 +618,7 @@ pub fn scan_antigravity_local_usage_in(data_dir: &Path, preset: &str) -> LocalTo
     let mut total_turns = 0u64;
     let mut daily_map: HashMap<String, (u64, LocalTokenTotals)> = HashMap::new();
     let mut model_map: HashMap<String, (u64, HashSet<String>, LocalTokenTotals)> = HashMap::new();
+    let mut daily_model_map: BTreeMap<String, BTreeMap<String, LocalTokenTotals>> = BTreeMap::new();
     let mut sessions = Vec::new();
     let mut global_seen_msg_ids: HashSet<String> = HashSet::new();
 
@@ -632,6 +636,7 @@ pub fn scan_antigravity_local_usage_in(data_dir: &Path, preset: &str) -> LocalTo
             totals: LocalTokenTotals::default(),
             daily: Vec::new(),
             by_model: Vec::new(),
+            daily_by_model: BTreeMap::new(),
             sessions: Vec::new(),
             note: Some("无法读取 Antigravity 会话目录".to_string()),
         };
@@ -757,9 +762,15 @@ pub fn scan_antigravity_local_usage_in(data_dir: &Path, preset: &str) -> LocalTo
                     *conv_model_counts.entry(model.clone()).or_insert(0) += t.total_tokens;
 
                     if let Some(date) = ts_ms.and_then(local_date_from_ms) {
-                        let day_entry = daily_map.entry(date).or_default();
+                        let day_entry = daily_map.entry(date.clone()).or_default();
                         day_entry.0 += 1;
                         day_entry.1.add(&t);
+                        daily_model_map
+                            .entry(date)
+                            .or_default()
+                            .entry(model.clone())
+                            .or_default()
+                            .add(&t);
                     }
 
                     let model_entry = model_map.entry(model).or_default();
@@ -805,6 +816,7 @@ pub fn scan_antigravity_local_usage_in(data_dir: &Path, preset: &str) -> LocalTo
         total_turns,
         daily_map,
         model_map,
+        daily_model_map,
         sessions,
     )
 }
@@ -908,6 +920,7 @@ pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUs
             totals: LocalTokenTotals::default(),
             daily: Vec::new(),
             by_model: Vec::new(),
+            daily_by_model: BTreeMap::new(),
             sessions: Vec::new(),
             note: Some("未在 ~/.codex/sessions 中找到本机 Codex 会话日志".to_string()),
         };
@@ -917,6 +930,7 @@ pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUs
     let mut total_turns = 0u64;
     let mut daily_map: HashMap<String, (u64, LocalTokenTotals)> = HashMap::new();
     let mut model_map: HashMap<String, (u64, HashSet<String>, LocalTokenTotals)> = HashMap::new();
+    let mut daily_model_map: BTreeMap<String, BTreeMap<String, LocalTokenTotals>> = BTreeMap::new();
     let mut sessions = Vec::new();
 
     for path in files {
@@ -1072,9 +1086,15 @@ pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUs
                     *session_model_counts.entry(current_model.clone()).or_insert(0) += t.total_tokens;
 
                     if let Some(date) = ts_ms.and_then(local_date_from_ms) {
-                        let day_entry = daily_map.entry(date).or_default();
+                        let day_entry = daily_map.entry(date.clone()).or_default();
                         day_entry.0 += 1;
                         day_entry.1.add(&t);
+                        daily_model_map
+                            .entry(date)
+                            .or_default()
+                            .entry(current_model.clone())
+                            .or_default()
+                            .add(&t);
                     }
 
                     let model_entry = model_map.entry(current_model.clone()).or_default();
@@ -1121,6 +1141,7 @@ pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUs
         total_turns,
         daily_map,
         model_map,
+        daily_model_map,
         sessions,
     )
 }
@@ -1136,6 +1157,7 @@ fn finalize_report(
     total_turns: u64,
     daily_map: HashMap<String, (u64, LocalTokenTotals)>,
     model_map: HashMap<String, (u64, HashSet<String>, LocalTokenTotals)>,
+    daily_by_model: BTreeMap<String, BTreeMap<String, LocalTokenTotals>>,
     mut sessions: Vec<LocalSessionTokenRow>,
 ) -> LocalTokenUsageReport {
     let mut daily: Vec<LocalDailyTokenPoint> = daily_map
@@ -1187,6 +1209,7 @@ fn finalize_report(
         totals: grand_totals,
         daily,
         by_model,
+        daily_by_model,
         sessions,
         note: None,
     }
@@ -1306,5 +1329,7 @@ mod tests {
         assert_eq!(report.totals.thinking_tokens, 120);
         assert_eq!(report.totals.total_tokens, 1300);
         assert_eq!(report.by_model[0].model, "gpt-5.4");
+        let day_models = report.daily_by_model.values().next().unwrap();
+        assert_eq!(day_models.get("gpt-5.4").unwrap().total_tokens, 1300);
     }
 }

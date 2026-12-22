@@ -1823,6 +1823,8 @@ pub async fn report_all_telemetry(state: Option<&UnifiedAppState>) -> Result<Val
                     reports.insert(name.to_string(), json!({
                         "available": report.available,
                         "daily": report.daily,
+                        "byModel": report.by_model,
+                        "dailyByModel": report.daily_by_model,
                         "generatedAt": report.generated_at,
                     }));
                 }

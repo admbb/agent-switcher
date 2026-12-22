@@ -46,6 +46,7 @@ export interface LocalTokenUsageReport {
   totals: LocalTokenTotals;
   daily: LocalDailyTokenPoint[];
   byModel: LocalModelTokenRow[];
+  dailyByModel?: Record<string, Record<string, LocalTokenTotals>>;
   sessions: LocalSessionTokenRow[];
   note: string | null;
 }
