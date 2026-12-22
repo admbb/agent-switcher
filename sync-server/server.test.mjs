@@ -714,7 +714,8 @@ test("all-devices usage summary aggregates providers and token usage across devi
     // Web UI includes the all-devices summary selector
     const webHtml = await (await fetch(`${ctx.baseUrl}/`)).text();
     assert.ok(webHtml.includes("ALL_DEVICES_KEY"));
-    assert.ok(webHtml.includes("全部设备总汇总"));
+    assert.ok(webHtml.includes("全部设备"));
+    assert.ok(!webHtml.includes("全部设备会话 Token 总汇总"));
     assert.ok(webHtml.includes("各设备 Token 用量明细"));
     assert.ok(webHtml.includes("模型分类汇总"));
   } finally {

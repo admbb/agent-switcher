@@ -6,7 +6,7 @@
   <title>Agent Switcher · 局域网控制台</title>
   <style>
     :root {
-      --bg: #f8fafc;
+      --bg: #f4f6f9;
       --card: #ffffff;
       --muted: #f1f5f9;
       --border: #e2e8f0;
@@ -14,6 +14,7 @@
       --sub: #64748b;
       --primary: #0f172a;
       --primary-fg: #ffffff;
+      --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 1px 3px rgba(15, 23, 42, .03);
       --green: #10b981;
       --green-bg: #ecfdf5;
       --green-fg: #047857;
@@ -33,6 +34,7 @@
       --sub: #94a3b8;
       --primary: #f8fafc;
       --primary-fg: #0f172a;
+      --shadow: 0 1px 2px rgba(0, 0, 0, .35);
       --green-bg: rgba(16,185,129,.15);
       --green-fg: #6ee7b7;
       --amber-bg: rgba(245,158,11,.15);
@@ -47,22 +49,26 @@
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
     }
-    .container { max-width: 1120px; margin: 0 auto; padding: 16px; }
+    .container { max-width: 1240px; margin: 0 auto; padding: 20px 18px 36px; }
     .header {
       position: sticky; top: 0; z-index: 20;
-      background: var(--card); border-bottom: 1px solid var(--border);
+      background: color-mix(in srgb, var(--card) 90%, transparent);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
     }
     .header-inner {
-      max-width: 1120px; margin: 0 auto; padding: 12px 16px;
+      max-width: 1240px; margin: 0 auto; padding: 11px 18px;
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
     }
     .brand { display: flex; align-items: center; gap: 10px; }
     .logo {
-      width: 30px; height: 30px; border-radius: 9px; background: var(--primary); color: var(--primary-fg);
-      display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px;
+      width: 32px; height: 32px; border-radius: 10px; background: var(--primary); color: var(--primary-fg);
+      display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; letter-spacing: .02em;
     }
-    h1 { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; }
+    h1 { margin: 0; font-size: 16px; font-weight: 700; white-space: nowrap; letter-spacing: -.01em; }
     .badge {
       display: inline-flex; align-items: center; gap: 5px;
       font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
@@ -71,13 +77,13 @@
     .badge.ok { background: var(--green-bg); color: var(--green-fg); border-color: transparent; }
     .badge.warn { background: var(--amber-bg); color: var(--amber-fg); border-color: transparent; }
     .badge.err { background: var(--red-bg); color: var(--red-fg); border-color: transparent; }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sub); display: inline-block; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sub); display: inline-block; flex-shrink: 0; }
     .dot.ok { background: var(--green); }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 7px 12px; border-radius: 9px; font-size: 12px; font-weight: 600;
+      padding: 6px 12px; border-radius: 9px; font-size: 12px; font-weight: 600;
       border: 1px solid var(--border); background: var(--card); color: var(--text);
-      cursor: pointer; white-space: nowrap; transition: opacity .15s, background .15s;
+      cursor: pointer; white-space: nowrap; transition: opacity .15s, background .15s, border-color .15s;
     }
     .btn:hover { background: var(--muted); }
     .btn:disabled { opacity: .5; cursor: not-allowed; }
@@ -85,45 +91,63 @@
     .btn.primary:hover { opacity: .9; background: var(--primary); }
     .btn.sm { padding: 4px 9px; font-size: 11px; border-radius: 7px; }
     .tabs {
-      display: inline-flex; gap: 4px; padding: 4px; border-radius: 10px;
+      display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px;
       background: var(--muted); border: 1px solid var(--border); overflow-x: auto; max-width: 100%;
     }
     .tab {
       border: none; background: transparent; color: var(--sub); font-size: 12px; font-weight: 600;
-      padding: 6px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap;
+      padding: 5px 12px; border-radius: 7px; cursor: pointer; white-space: nowrap; transition: background .15s, color .15s;
     }
-    .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+    .tab.active { background: var(--card); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
     .grid { display: grid; gap: 14px; }
-    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 16px; }
-    .provider-grid { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: 16px; }
+    .usage-provider-grid { grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); }
+    .provider-grid { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+    .meta-strip-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); margin-bottom: 14px; }
     .card {
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      box-shadow: var(--shadow);
     }
-    .kpi-label { font-size: 11px; color: var(--sub); }
-    .kpi-val { font-size: 22px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .kpi-card { padding: 14px 16px; display: flex; flex-direction: column; justify-content: space-between; min-height: 78px; }
+    .kpi-label { font-size: 11px; font-weight: 600; color: var(--sub); letter-spacing: .01em; }
+    .kpi-val { font-size: 24px; font-weight: 800; line-height: 1.2; margin-top: 4px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
     .card-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 8px;
-      padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding-bottom: 11px; margin-bottom: 12px; border-bottom: 1px solid var(--border);
     }
     .card-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+    .section-divider { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .section-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      margin-bottom: 12px;
+    }
     .acc-item {
-      padding: 10px; border-radius: 10px; border: 1px solid var(--border);
+      padding: 11px 12px; border-radius: 11px; border: 1px solid var(--border);
       background: var(--bg); margin-bottom: 8px;
     }
-    .acc-item.active { border-color: var(--green); }
-    .acc-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .acc-name { font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bar-wrap { margin-top: 6px; }
-    .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); margin-bottom: 3px; }
+    .acc-item:last-child { margin-bottom: 0; }
+    .acc-item.active { border-color: color-mix(in srgb, var(--green) 70%, var(--border)); }
+    .usage-provider-card {
+      padding: 12px; border-radius: 11px; border: 1px solid var(--border);
+      background: var(--bg); display: flex; flex-direction: column; gap: 8px; min-width: 0;
+    }
+    .usage-provider-card .acc-item { background: var(--card); margin-bottom: 0; }
+    .acc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .acc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .acc-name { font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .acc-meta-line { font-size: 11px; color: var(--sub); margin-top: 6px; line-height: 1.45; }
+    .bar-wrap { margin-top: 7px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); margin-bottom: 3px; font-variant-numeric: tabular-nums; }
     .bar-bg { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
     .bar-fill { height: 100%; border-radius: 999px; transition: width .25s; }
     .bar-fill.ok { background: var(--green); }
     .bar-fill.warn { background: var(--amber); }
     .bar-fill.err { background: var(--red); }
     .input, select {
-      width: 100%; padding: 8px 10px; border-radius: 9px; font-size: 13px;
+      width: 100%; padding: 7px 10px; border-radius: 9px; font-size: 12.5px;
       border: 1px solid var(--border); background: var(--card); color: var(--text);
     }
+    .inline-select { width: auto; min-width: 112px; padding: 5px 10px; font-size: 12px; font-weight: 600; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .toast {
       position: fixed; bottom: 18px; right: 18px; z-index: 50;
@@ -143,25 +167,45 @@
     .muted { color: var(--sub); font-size: 12px; }
     .hidden { display: none !important; }
     .device-chip {
-      display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px;
-      border-radius: 10px; border: 1px solid var(--border); background: var(--card);
-      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+      border-radius: 9px; border: 1px solid var(--border); background: var(--bg);
+      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; transition: border-color .15s, background .15s;
     }
+    .device-chip:hover { background: var(--muted); }
     .device-chip.selected { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
     .control-badge {
-      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+      display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px;
       border-radius: 999px; font-size: 10px; line-height: 1.4; font-weight: 600;
       background: var(--muted); color: var(--sub); white-space: nowrap;
     }
     .control-badge.enabled { background: var(--green-bg); color: var(--green-fg); }
     .control-badge.disabled { background: var(--amber-bg); color: var(--amber-fg); }
     .device-chip.selected .control-badge { background: var(--primary-fg); color: var(--primary); }
-    .token-summary-box {
-      border: 1px solid rgba(99, 102, 241, 0.28);
-      background: linear-gradient(90deg, rgba(99, 102, 241, 0.06), var(--bg), rgba(16, 185, 129, 0.06));
+    .token-dashboard-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .token-panel {
+      border: 1px solid var(--border);
+      background: var(--bg);
       border-radius: 12px;
       padding: 12px;
-      margin-top: 12px;
+    }
+    .token-summary-box {
+      border: 1px solid rgba(99, 102, 241, 0.28);
+      background: linear-gradient(120deg, rgba(99, 102, 241, 0.08), var(--bg) 52%, rgba(16, 185, 129, 0.08));
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .token-hero-num {
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.15;
+      margin-top: 6px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -.02em;
     }
     .token-share-bar {
       display: flex;
@@ -170,38 +214,39 @@
       border-radius: 999px;
       overflow: hidden;
       background: var(--border);
-      margin-top: 8px;
+      margin-top: 10px;
     }
     .token-breakdown {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
       gap: 8px;
-      margin-top: 10px;
+      margin: 12px 0 0;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
       font-size: 12px;
     }
     .token-breakdown dt { color: var(--sub); font-size: 11px; }
     .token-breakdown dd { margin: 2px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
     .token-agent-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 10px;
-      margin-top: 10px;
     }
     .token-chart-wrap {
       display: flex;
       gap: 8px;
-      margin-top: 12px;
+      margin-top: 10px;
       align-items: stretch;
     }
     .token-yaxis {
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      height: 112px;
+      height: 120px;
       font-size: 10px;
       color: var(--sub);
       text-align: right;
-      min-width: 36px;
+      min-width: 38px;
       font-variant-numeric: tabular-nums;
     }
     .token-plot {
@@ -209,14 +254,14 @@
       flex: 1;
       display: flex;
       align-items: flex-end;
-      height: 112px;
+      height: 120px;
       gap: 3px;
     }
     .token-gridline {
       position: absolute;
       left: 0;
       right: 0;
-      border-top: 1px solid var(--border);
+      border-top: 1px dashed var(--border);
       pointer-events: none;
     }
     .token-bar-col {
@@ -233,9 +278,9 @@
     .token-bar-stack {
       display: flex;
       flex-direction: column-reverse;
-      width: 70%;
-      max-width: 36px;
-      border-radius: 3px 3px 0 0;
+      width: 72%;
+      max-width: 34px;
+      border-radius: 4px 4px 0 0;
       overflow: hidden;
     }
     .token-dot {
@@ -253,22 +298,20 @@
     .usage-rollup-line {
       font-size: 11px;
       color: var(--sub);
-      margin-top: 2px;
-      margin-bottom: 6px;
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
       align-items: center;
     }
     .usage-device-list {
-      margin-top: 12px;
+      margin-top: 10px;
       display: grid;
-      gap: 8px;
+      gap: 7px;
     }
     .usage-device-row {
       display: grid;
-      gap: 6px;
-      padding: 9px 10px;
+      gap: 5px;
+      padding: 9px 11px;
       border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--bg);
@@ -299,17 +342,24 @@
       font-size: 12px;
     }
     .model-list {
-      margin-top: 12px;
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
       display: grid;
-      gap: 8px;
+      gap: 10px;
+    }
+    .model-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 10px;
     }
     .model-row {
-      padding: 9px 10px;
-      border-radius: 10px;
+      padding: 11px 12px;
+      border-radius: 11px;
       border: 1px solid var(--border);
       background: var(--bg);
       display: grid;
-      gap: 6px;
+      gap: 7px;
     }
     .model-name {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -321,6 +371,31 @@
       background: var(--primary);
       color: var(--primary-fg);
       border-color: var(--primary);
+    }
+    .token-footnote {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      font-size: 11.5px;
+      color: var(--sub);
+    }
+    @media (max-width: 900px) {
+      .token-dashboard-grid,
+      .meta-strip-grid {
+        grid-template-columns: 1fr;
+      }
+      .provider-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 600px) {
+      .container { padding: 14px 12px 28px; }
+      .header-inner { padding: 10px 12px; }
+      .card { padding: 13px; }
+      .usage-provider-grid,
+      .model-grid { grid-template-columns: 1fr; }
+      .inline-select { min-width: 0; }
+      .token-hero-num { font-size: 24px; }
     }
   </style>
 </head>
@@ -369,25 +444,25 @@
 
     <main class="container">
       <div class="grid kpi-grid">
-        <div class="card">
+        <div class="card kpi-card">
           <div class="kpi-label">在线设备</div>
           <div id="kpiDevices" class="kpi-val">0</div>
         </div>
-        <div class="card">
+        <div class="card kpi-card">
           <div class="kpi-label">监控账号总数</div>
           <div id="kpiAccounts" class="kpi-val">0</div>
         </div>
-        <div class="card">
+        <div class="card kpi-card">
           <div class="kpi-label">最低剩余额度</div>
           <div id="kpiLowest" class="kpi-val">--</div>
         </div>
-        <div class="card">
+        <div class="card kpi-card">
           <div class="kpi-label">低额度告警 (≤15%)</div>
           <div id="kpiAlerts" class="kpi-val">0</div>
         </div>
-        <div class="card">
+        <div class="card kpi-card">
           <div class="kpi-label">最近状态更新</div>
-          <div id="kpiUpdated" class="kpi-val" style="font-size:14px;padding-top:6px;">--</div>
+          <div id="kpiUpdated" class="kpi-val" style="font-size:15px;">--</div>
         </div>
       </div>
 
@@ -395,30 +470,37 @@
       <section id="tab-overview">
         <div class="card" style="margin-bottom:14px">
           <div class="card-head">
-            <div class="card-title">账号用量汇总</div>
-            <span id="usageScopeHint" class="muted">汇总全部设备</span>
-          </div>
-          <div class="row" style="gap:8px;align-items:center">
-            <label class="muted" for="usageDevice" style="white-space:nowrap">查看范围</label>
-            <select id="usageDevice" style="max-width:280px"></select>
-          </div>
-          <div id="usageSummary" class="grid provider-grid" style="margin-top:12px"></div>
-          <div class="card-head" style="margin-top:18px">
-            <div class="card-title" id="tokenSummaryTitle">全部设备会话 Token 总汇总</div>
-            <select id="tokenPeriod" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
-          </div>
-          <div id="tokenSummary"></div>
-        </div>
-        <div class="card" style="margin-bottom:14px"><div class="card-title">Codex 自动协调</div><div class="muted" id="quotaCoord" style="margin-top:6px">正在读取协调状态…</div></div>
-        <div class="card" style="margin-bottom:14px;">
-          <div class="row" style="justify-content:space-between;">
-            <div class="row">
-              <span class="muted" style="font-weight:600;">快捷远程切号目标设备：</span>
-              <div id="quickDeviceChips" class="row"></div>
+            <div class="row" style="gap:10px">
+              <div class="card-title">账号用量汇总</div>
+              <span id="usageScopeHint" class="badge">全部设备</span>
             </div>
-            <label class="muted" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-              <input id="quickForce" type="checkbox" /> 强制切换（关闭运行中客户端）
-            </label>
+            <div class="row" style="gap:8px">
+              <label class="muted" for="usageDevice" style="white-space:nowrap">查看范围</label>
+              <select id="usageDevice" class="inline-select" style="max-width:260px"></select>
+            </div>
+          </div>
+          <div id="usageSummary" class="grid usage-provider-grid"></div>
+          <div class="section-divider">
+            <div class="section-toolbar">
+              <div class="card-title" id="tokenSummaryTitle">全部设备</div>
+              <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
+            </div>
+            <div id="tokenSummary"></div>
+          </div>
+        </div>
+        <div class="grid meta-strip-grid">
+          <div class="card">
+            <div class="card-title" style="margin-bottom:6px">Codex 自动协调</div>
+            <div class="muted" id="quotaCoord">正在读取协调状态…</div>
+          </div>
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <div class="card-title">快捷远程切号</div>
+              <label class="muted" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px">
+                <input id="quickForce" type="checkbox" /> 强制切换（关闭运行中客户端）
+              </label>
+            </div>
+            <div id="quickDeviceChips" class="row"></div>
           </div>
         </div>
         <div id="providersGrid" class="grid provider-grid"></div>
@@ -718,7 +800,7 @@
       }
       const onlineCount = devices.filter(d => d.online).length;
       const options = [
-        `<option value="${ALL_DEVICES_KEY}">全部设备总汇总（${onlineCount}/${devices.length} 在线）</option>`,
+        `<option value="${ALL_DEVICES_KEY}">全部设备（${onlineCount}/${devices.length} 在线）</option>`,
         ...devices.map(d => `<option value="${esc(d.deviceId)}">${esc(d.deviceName)}${d.online ? "" : "（离线）"}</option>`),
       ];
       select.innerHTML = options.join("");
@@ -796,10 +878,10 @@
             : allAccounts.length === 0
               ? "暂无已上报账号"
               : "各设备暂未上报当前激活账号";
-          return `<div class="acc-item">
+          return `<div class="usage-provider-card">
             <div class="card-title">${esc(name)}</div>
             <div class="usage-rollup-line">${rollupParts.map(t => `<span class="badge">${esc(t)}</span>`).join("")}</div>
-            ${rows || `<div class="muted" style="padding:12px 0">${esc(empty)}</div>`}
+            ${rows || `<div class="muted" style="padding:10px 0">${esc(empty)}</div>`}
           </div>`;
         }
 
@@ -811,8 +893,8 @@
         }).join("");
         const empty = !device ? "暂无设备" : !reported ? "该设备尚未上报当前账号" : "该设备未上报激活账号";
         const stamp = reported?.updatedAt ? "账号状态上报于 " + relTime(reported.updatedAt) : "";
-        return `<div class="acc-item"><div class="card-title">${esc(name)}</div><div class="muted">${esc(stamp)}</div>
-          ${rows || `<div class="muted" style="padding:12px 0">${esc(empty)}</div>`}</div>`;
+        return `<div class="usage-provider-card"><div class="card-title">${esc(name)}</div><div class="muted">${esc(stamp)}</div>
+          ${rows || `<div class="muted" style="padding:10px 0">${esc(empty)}</div>`}</div>`;
       }).join("");
 
       renderTokenSummary(isAll ? null : device, devices, isAll);
@@ -822,7 +904,7 @@
       const select = document.getElementById("tokenPeriod");
       const titleEl = document.getElementById("tokenSummaryTitle");
       if (titleEl) {
-        titleEl.textContent = isAll ? "全部设备会话 Token 总汇总" : "本机会话 Token 用量";
+        titleEl.textContent = isAll ? "全部设备" : "本机会话 Token 用量";
       }
       select.onchange = () => renderTokenSummary(device, allDevices, isAll);
       const container = document.getElementById("tokenSummary");
@@ -943,7 +1025,7 @@
         return `<span style="display:inline-flex;align-items:center;gap:4px"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} ${pct.toFixed(1)}%</span>`;
       }).join("");
 
-      const legendHtml = `<div class="row" style="justify-content:space-between;gap:10px">
+      const legendHtml = `<div class="row" style="justify-content:space-between;gap:10px;margin-bottom:12px">
         <div class="row" style="gap:10px;font-size:12px;font-variant-numeric:tabular-nums">
           <span class="badge" style="color:var(--text);font-weight:700" title="${esc(combined.totalTokens.toLocaleString())}">${isAll ? "总计" : "合计"} ${esc(compact(combined.totalTokens))}</span>
           ${scopeBadge}
@@ -956,13 +1038,13 @@
       </div>`;
 
       const chartHtml = peak === 0
-        ? '<div class="muted" style="padding:18px 0;text-align:center">所选时段暂无用量</div>'
+        ? '<div class="muted" style="padding:26px 0;text-align:center">所选时段暂无用量</div>'
         : `<div class="token-chart-wrap" aria-label="每日 Token 用量图">
             <div class="token-yaxis"><span>${esc(compact(peak))}</span><span>${esc(compact(peak / 2))}</span><span>0</span></div>
             <div class="token-plot">
               <div class="token-gridline" style="top:0"></div>
-              <div class="token-gridline" style="top:56px"></div>
-              <div class="token-gridline" style="top:111px"></div>
+              <div class="token-gridline" style="top:60px"></div>
+              <div class="token-gridline" style="top:119px"></div>
               ${dayRows.map(({ day, vals, total }) => {
                 const title = [
                   day,
@@ -980,22 +1062,22 @@
                 }
                 return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}">${perAgent.map((a, idx) => {
                   const v = vals[idx];
-                  return `<div style="width:35%;max-width:18px;height:${(v / peak) * 100}%;min-height:${v > 0 ? 1 : 0}px;background:${a.color};border-radius:2px 2px 0 0"></div>`;
+                  return `<div style="width:35%;max-width:18px;height:${(v / peak) * 100}%;min-height:${v > 0 ? 1 : 0}px;background:${a.color};border-radius:3px 3px 0 0"></div>`;
                 }).join("")}</div>`;
               }).join("")}
             </div>
           </div>
-          <div class="muted" style="display:flex;justify-content:space-between;margin-left:44px;font-size:11px;margin-top:3px"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>`;
+          <div class="muted" style="display:flex;justify-content:space-between;margin-left:46px;font-size:11px;margin-top:4px"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>`;
 
       const combinedCardHtml = `<div class="token-summary-box">
-        <div class="row" style="justify-content:space-between;align-items:baseline">
+        <div class="row" style="justify-content:space-between;align-items:center">
           <div class="row" style="gap:8px">
-            <strong style="font-size:13px">${isAll ? "全部设备总汇总" : "合计（汇总）"}</strong>
+            <strong style="font-size:13px">${isAll ? "全部设备" : "合计（汇总）"}</strong>
             <span class="badge">${esc(inclusionText)}</span>
           </div>
           <div class="row" style="gap:10px;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums">${shareLabels}</div>
         </div>
-        <div style="font-size:22px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums" title="${esc(combined.totalTokens.toLocaleString())}">${esc(compact(combined.totalTokens))}</div>
+        <div class="token-hero-num" title="${esc(combined.totalTokens.toLocaleString())}">${esc(compact(combined.totalTokens))}</div>
         ${shareMarkup}
         <dl class="token-breakdown">
           <div><dt>输入</dt><dd title="${esc(combined.inputTokens.toLocaleString())}">${esc(compact(combined.inputTokens))}</dd></div>
@@ -1004,6 +1086,14 @@
           <div><dt>缓存写入</dt><dd title="${esc(combined.cacheWriteTokens.toLocaleString())}">${esc(compact(combined.cacheWriteTokens))}</dd></div>
           <div><dt>推理</dt><dd title="${esc(combined.thinkingTokens.toLocaleString())}">${esc(compact(combined.thinkingTokens))}</dd></div>
         </dl>
+      </div>`;
+
+      const chartPanelHtml = `<div class="token-panel" style="margin-top:10px">
+        <div class="row" style="justify-content:space-between">
+          <span style="font-size:12px;font-weight:700">每日趋势</span>
+          <span class="muted" style="font-size:11px">${days} 天</span>
+        </div>
+        ${chartHtml}
       </div>`;
 
       const perAgentHtml = `<div class="token-agent-grid">${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
@@ -1199,20 +1289,25 @@
       const modelsSectionHtml = `<div class="model-list">
         <div class="row" style="justify-content:space-between;gap:8px">
           <div class="row" style="gap:6px">
-            <strong style="font-size:12px">模型分类汇总</strong>
+            <strong style="font-size:13px">模型分类汇总</strong>
             ${modelHintParts.length ? `<span class="badge">${esc(modelHintParts.join(" · "))}</span>` : ""}
           </div>
           <div class="row" style="gap:4px">${modelFilterButtons}</div>
         </div>
-        ${modelBodyHtml}
+        ${modelDataDevices === 0 || allModelRows.length === 0 ? modelBodyHtml : `<div class="model-grid">${modelBodyHtml}</div>`}
       </div>`;
 
       const footnote = isAll
         ? `紫色 Antigravity · 绿色 Codex · 已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
-        : "紫色 Antigravity · 绿色 Codex · 当前仅查看单设备，切回「全部设备总汇总」可查看总用量";
+        : "紫色 Antigravity · 绿色 Codex · 当前仅查看单设备，切回「全部设备」可查看总用量";
 
-      container.innerHTML = legendHtml + chartHtml + combinedCardHtml + perAgentHtml + modelsSectionHtml + perDeviceHtml +
-        `<div class="muted" style="margin-top:8px">${footnote}</div>`;
+      const dashboardHtml = `<div class="token-dashboard-grid">
+        <div>${combinedCardHtml}${chartPanelHtml}</div>
+        <div>${perAgentHtml}${perDeviceHtml}</div>
+      </div>`;
+
+      container.innerHTML = legendHtml + dashboardHtml + modelsSectionHtml +
+        `<div class="token-footnote">${footnote}</div>`;
 
       container.querySelectorAll("[data-token-view]").forEach((btn) => {
         btn.onclick = () => {
@@ -1297,9 +1392,12 @@
                           ${acc.subscriptionExpiresAt ? `<span class="badge">到期 ${esc(acc.subscriptionExpiresAt.slice(0, 10))}</span>` : ""}
                         </div>
                       </div>
-                      <button class="btn sm primary" data-switch-prov="${key}" data-switch-id="${esc(acc.id)}">切到此号</button>
+                      <div class="acc-actions">
+                        <button class="btn sm" data-refresh-account="${esc(acc.id)}" data-refresh-account-provider="${esc(key)}">刷新</button>
+                        <button class="btn sm primary" data-switch-prov="${key}" data-switch-id="${esc(acc.id)}">切到此号</button>
+                      </div>
                     </div>
-                    <div class="muted" style="margin-top:5px;">上次成功采集：${sampleAt && (acc.quotas?.length || typeof acc.availableCredits === "number" || acc.unlimited) ? esc(new Date(sampleAt * 1000).toLocaleString("zh-CN")) : "暂无"} · ${cacheState} · 下次允许刷新：${nextAt ? (nextAt <= Date.now()/1000 ? "现在" : esc(new Date(nextAt * 1000).toLocaleString("zh-CN"))) : "未知"}${lease ? "（刷新中）" : ""}</div><button class="btn sm" style="margin-top:6px" data-refresh-account="${esc(acc.id)}" data-refresh-account-provider="${esc(key)}">刷新此账号</button>
+                    <div class="acc-meta-line">上次采集：${sampleAt && (acc.quotas?.length || typeof acc.availableCredits === "number" || acc.unlimited) ? esc(new Date(sampleAt * 1000).toLocaleString("zh-CN")) : "暂无"} · ${cacheState} · 下次允许：${nextAt ? (nextAt <= Date.now()/1000 ? "现在" : esc(new Date(nextAt * 1000).toLocaleString("zh-CN"))) : "未知"}${lease ? "（刷新中）" : ""}</div>
                     ${bars}
                     ${extraWb}
                   </div>`;
