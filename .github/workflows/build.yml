@@ -256,11 +256,22 @@ jobs:
         run: |
           set -euo pipefail
           VER="$(node -p "require('./package.json').version")"
+          mkdir -p prev-manifest
+          gh release download "$TAG" --pattern latest.json --dir prev-manifest --clobber >/dev/null 2>&1 || true
           VER="$VER" node -e '
             const fs = require("fs");
             const path = require("path");
             const dir = "all-updater-meta";
             const platforms = {};
+            const prevPath = "prev-manifest/latest.json";
+            if (fs.existsSync(prevPath)) {
+              try {
+                const prev = JSON.parse(fs.readFileSync(prevPath, "utf8"));
+                if (prev && prev.version === process.env.VER && prev.platforms && typeof prev.platforms === "object") {
+                  Object.assign(platforms, prev.platforms);
+                }
+              } catch {}
+            }
             if (fs.existsSync(dir)) {
               for (const file of fs.readdirSync(dir)) {
                 if (!file.endsWith(".json")) continue;
