@@ -591,6 +591,37 @@ function addTokenTotals(target, source) {
   }
 }
 
+// Merge the four independently deduplicated sources at the presentation boundary.
+// Keeping the stored shape allows older clients to continue reporting unchanged.
+function combinedWorkbuddyUsage(raw) {
+  if (!raw) return null;
+  const reports = ["workbuddy", "workbuddy-ai", "codebuddy-cli", "codebuddy-ide"].map(key => raw[key]).filter(Boolean);
+  if (!reports.length) return raw;
+  const daily = new Map(), byModel = new Map(), dailyByModel = {};
+  for (const report of reports) {
+    if (!report.available) continue;
+    for (const point of report.daily || []) {
+      if (!daily.has(point.date)) daily.set(point.date, emptyTokenTotals());
+      addTokenTotals(daily.get(point.date), point.totals);
+    }
+    for (const row of report.byModel || []) {
+      if (!byModel.has(row.model)) byModel.set(row.model, { model: row.model, turnCount: 0, sessionCount: 0, totals: emptyTokenTotals() });
+      const entry = byModel.get(row.model);
+      entry.turnCount += row.turnCount || 0; entry.sessionCount += row.sessionCount || 0;
+      addTokenTotals(entry.totals, row.totals);
+    }
+    for (const [date, models] of Object.entries(report.dailyByModel || {})) {
+      dailyByModel[date] ||= {};
+      for (const [model, totals] of Object.entries(models)) {
+        dailyByModel[date][model] ||= emptyTokenTotals();
+        addTokenTotals(dailyByModel[date][model], totals);
+      }
+    }
+  }
+  const { "workbuddy-ai": _ai, "codebuddy-cli": _cli, "codebuddy-ide": _ide, ...rest } = raw;
+  return { ...rest, workbuddy: { available: reports.some(r => r.available), daily: [...daily].sort(([a], [b]) => a.localeCompare(b)).map(([date, totals]) => ({date, totals})), byModel: [...byModel.values()], ...(Object.keys(dailyByModel).length ? {dailyByModel} : {}), generatedAt: Math.max(0, ...reports.map(r => r.generatedAt || 0)) } };
+}
+
 function buildRecentDateKeys(days, nowMs = Date.now()) {
   const count = Math.max(1, Math.min(31, Number.isFinite(days) ? Math.trunc(days) : 7));
   const now = new Date(nowMs);
@@ -617,7 +648,7 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
     lastSeenAt: d.lastSeenAt || null,
     online: now - (d.lastSeenAt || 0) <= onlineWindowSecs,
     activeAccounts: d.activeAccounts || {},
-    tokenUsage: d.tokenUsage || null,
+    tokenUsage: combinedWorkbuddyUsage(d.tokenUsage),
   }));
   deviceEntries.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 
@@ -691,7 +722,7 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
     };
   }
 
-  const agentKeys = ["antigravity", "codex", "workbuddy", "workbuddy-ai", "codebuddy-cli", "codebuddy-ide"];
+  const agentKeys = ["antigravity", "codex", "workbuddy"];
   const agents = {};
   for (const agentKey of agentKeys) {
     agents[agentKey] = {
@@ -1384,7 +1415,7 @@ export function createSyncServer(options = {}) {
             remoteControl: typeof d.remoteControl === "boolean" && now - (d.remoteControlUpdatedAt || 0) <= 90 ? d.remoteControl : null,
             providers: Array.isArray(d.providers) ? d.providers : [],
             activeAccounts: d.activeAccounts || {},
-            tokenUsage: d.tokenUsage || null,
+            tokenUsage: combinedWorkbuddyUsage(d.tokenUsage),
           }));
           devices.sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
 

@@ -39,7 +39,7 @@ function makeEnvelope(label) {
   };
 }
 
-test("four WorkBuddy sources stay distinct in a ten day multi-device summary", async () => {
+test("four WorkBuddy sources are combined in a ten day multi-device summary", async () => {
   const ctx = await startTestServer();
   const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
   const date = offset => { const d = new Date(); d.setDate(d.getDate() - offset); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
@@ -52,8 +52,12 @@ test("four WorkBuddy sources stay distinct in a ten day multi-device summary", a
     }
     const summary = await (await fetch(ctx.baseUrl + "/api/v1/usage/summary?days=10", {headers})).json();
     assert.equal(summary.tokenUsage.totals.totalTokens, 20);
-    for (const [i, key] of keys.entries()) assert.equal(summary.tokenUsage.agents[key].totals.totalTokens, (i+1)*2);
+    assert.equal(summary.tokenUsage.agents.workbuddy.totals.totalTokens, 20);
+    assert.equal(summary.tokenUsage.agents["workbuddy-ai"], undefined);
     assert.equal(summary.tokenUsage.models[0].totals.totalTokens, 20);
+    const devices = (await (await fetch(ctx.baseUrl + "/api/v1/coord/devices", {headers})).json()).devices;
+    assert.equal(devices[0].tokenUsage.workbuddy.daily.find(row => row.date === date(9)).totals.totalTokens, 10);
+    assert.equal(devices[0].tokenUsage["codebuddy-cli"], undefined);
     assert.ok(!JSON.stringify(summary).includes("private"));
   } finally { await ctx.close(); }
 });

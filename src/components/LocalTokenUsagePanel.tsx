@@ -27,8 +27,7 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
 
   const isAg = source === "antigravity";
   const isWb = source === "workbuddy";
-  const [wbSource, setWbSource] = useState("workbuddy");
-  const label = isAg ? "Antigravity" : isWb ? "WorkBuddy / CodeBuddy" : "Codex";
+  const label = isAg ? "Antigravity" : isWb ? "WorkBuddy" : "Codex";
 
   const load = useCallback(
     async (targetPreset: LocalUsagePreset) => {
@@ -40,7 +39,6 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
           : "get_codex_local_token_usage";
         const data = await invokeBackend<LocalTokenUsageReport>(cmd, {
           preset: targetPreset,
-          ...(isWb ? { source: wbSource } : {}),
         });
         setReport(data);
       } catch (err) {
@@ -49,7 +47,7 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
         setLoading(false);
       }
     },
-    [isAg, isWb, wbSource]
+    [isAg, isWb]
   );
 
   useEffect(() => {
@@ -88,7 +86,6 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
           <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
             {isAg ? "只读 ~/.gemini/antigravity" : isWb ? "只读本机会话日志" : "只读 ~/.codex/sessions"}
           </span>
-          {isWb && <select aria-label="统计来源" value={wbSource} onChange={e => setWbSource(e.target.value)} className="rounded border border-gray-200 bg-transparent px-2 py-1 text-xs dark:border-gray-700"><option value="workbuddy">WorkBuddy 国内版</option><option value="workbuddy-ai">WorkBuddy 国际版</option><option value="codebuddy-cli">CodeBuddy CLI</option><option value="codebuddy-ide">CodeBuddy IDE</option></select>}
           {isAg && (
             <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
               严格区分 Thinking 与 Output

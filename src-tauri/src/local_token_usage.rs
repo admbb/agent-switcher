@@ -920,8 +920,47 @@ pub fn scan_workbuddy_local_usage(preset: &str) -> Vec<LocalTokenUsageReport> {
 }
 
 #[tauri::command]
-pub async fn get_workbuddy_local_token_usage(preset: Option<String>, source: String) -> Result<LocalTokenUsageReport, String> {
-    tauri::async_runtime::spawn_blocking(move || scan_workbuddy_local_usage(preset.as_deref().unwrap_or("30d")).into_iter().find(|r| r.source == source).ok_or_else(|| "未知统计来源".to_string())).await.map_err(|e| e.to_string())?
+pub async fn get_workbuddy_local_token_usage(preset: Option<String>) -> Result<LocalTokenUsageReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let preset = preset.unwrap_or_else(|| "30d".into());
+        merge_workbuddy_reports(scan_workbuddy_local_usage(&preset), &preset)
+    }).await.map_err(|e| e.to_string())
+}
+
+fn merge_workbuddy_reports(reports: Vec<LocalTokenUsageReport>, preset: &str) -> LocalTokenUsageReport {
+    let mut totals = LocalTokenTotals::default();
+    let mut daily: BTreeMap<String, LocalDailyTokenPoint> = BTreeMap::new();
+    let mut models: BTreeMap<String, LocalModelTokenRow> = BTreeMap::new();
+    let mut daily_by_model: BTreeMap<String, BTreeMap<String, LocalTokenTotals>> = BTreeMap::new();
+    let mut sessions = Vec::new();
+    let mut available = false;
+    let mut session_count = 0u64;
+    let mut turn_count = 0u64;
+    for report in reports {
+        available |= report.available;
+        totals.add(&report.totals);
+        session_count = session_count.saturating_add(report.session_count);
+        turn_count = turn_count.saturating_add(report.turn_count);
+        for point in report.daily {
+            let entry = daily.entry(point.date.clone()).or_insert_with(|| LocalDailyTokenPoint { date: point.date.clone(), turn_count: 0, totals: LocalTokenTotals::default() });
+            entry.turn_count = entry.turn_count.saturating_add(point.turn_count);
+            entry.totals.add(&point.totals);
+        }
+        for row in report.by_model {
+            let entry = models.entry(row.model.clone()).or_insert_with(|| LocalModelTokenRow { model: row.model.clone(), turn_count: 0, session_count: 0, totals: LocalTokenTotals::default(), share_percent: 0.0 });
+            entry.turn_count = entry.turn_count.saturating_add(row.turn_count);
+            entry.session_count = entry.session_count.saturating_add(row.session_count);
+            entry.totals.add(&row.totals);
+        }
+        for (date, values) in report.daily_by_model { for (model, value) in values { daily_by_model.entry(date.clone()).or_default().entry(model).or_default().add(&value); } }
+        sessions.extend(report.sessions.into_iter().map(|mut session| { session.session_id = format!("{}:{}", report.source, session.session_id); session }));
+    }
+    let mut by_model: Vec<_> = models.into_values().collect();
+    for row in &mut by_model { row.share_percent = if totals.total_tokens > 0 { row.totals.total_tokens as f64 * 100.0 / totals.total_tokens as f64 } else { 0.0 }; }
+    by_model.sort_by_key(|row| std::cmp::Reverse(row.totals.total_tokens));
+    sessions.sort_by_key(|row| std::cmp::Reverse(row.totals.total_tokens));
+    let daily: Vec<_> = daily.into_values().collect();
+    LocalTokenUsageReport { source: "workbuddy".into(), data_dir: String::new(), available, preset: preset.into(), range_start: daily.first().map(|d| d.date.clone()), range_end: daily.last().map(|d| d.date.clone()), generated_at: Utc::now().timestamp_millis(), session_count, turn_count, totals, daily, by_model, daily_by_model, sessions, note: if available { None } else { Some("未找到本机 WorkBuddy 会话日志".into()) } }
 }
 
 pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUsageReport {
@@ -1268,6 +1307,20 @@ pub async fn get_codex_local_token_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_sources_merge_daily_and_models_without_losing_sessions() {
+        let source = |name: &str, value: u64| {
+            let totals = LocalTokenTotals { input_tokens: value, total_tokens: value, ..Default::default() };
+            LocalTokenUsageReport { source: name.into(), data_dir: String::new(), available: true, preset: "7d".into(), range_start: None, range_end: None, generated_at: 0, session_count: 1, turn_count: 1, totals: totals.clone(), daily: vec![LocalDailyTokenPoint { date: "2026-12-24".into(), turn_count: 1, totals: totals.clone() }], by_model: vec![LocalModelTokenRow { model: "model".into(), turn_count: 1, session_count: 0, totals: totals.clone(), share_percent: 100.0 }], daily_by_model: BTreeMap::from([("2026-12-24".into(), BTreeMap::from([("model".into(), totals.clone())]))]), sessions: vec![LocalSessionTokenRow { session_id: "same".into(), title: "same".into(), workspace: String::new(), primary_model: "—".into(), last_active_at: None, turn_count: 1, totals }], note: None }
+        };
+        let report = merge_workbuddy_reports(vec![source("workbuddy", 10), source("workbuddy-ai", 20)], "7d");
+        assert_eq!(report.totals.total_tokens, 30);
+        assert_eq!(report.daily[0].totals.total_tokens, 30);
+        assert_eq!(report.by_model[0].totals.total_tokens, 30);
+        assert_eq!(report.daily_by_model["2026-12-24"]["model"].total_tokens, 30);
+        assert_ne!(report.sessions[0].session_id, report.sessions[1].session_id);
+    }
 
     #[test]
     fn workbuddy_totals_keep_cached_input_out_of_non_cached_input() {

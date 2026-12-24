@@ -539,8 +539,7 @@ async fn invoke_embedded_web_command<R: TauriRuntime>(
         }
         "get_workbuddy_local_token_usage" => {
             let preset = payload.get("preset").and_then(Value::as_str).map(ToString::to_string);
-            let source = payload.get("source").and_then(Value::as_str).unwrap_or("workbuddy").to_string();
-            to_json(crate::local_token_usage::get_workbuddy_local_token_usage(preset, source).await?)
+            to_json(crate::local_token_usage::get_workbuddy_local_token_usage(preset).await?)
         }
         // WorkBuddy
         "wb_get_snapshot" => crate::commands::workbuddy::wb_get_snapshot().await,
