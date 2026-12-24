@@ -21,6 +21,8 @@ on:
           - all
           - macos-arm64
           - macos-all
+          - linux-x64
+          - macos-arm64-linux-x64
 
 jobs:
   plan:
@@ -41,6 +43,10 @@ jobs:
             MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"}]}'
           elif [ "$MODE" = "macos-all" ]; then
             MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin","updater_key":"darwin-x86_64"}]}'
+          elif [ "$MODE" = "linux-x64" ]; then
+            MATRIX='{"include":[{"id":"linux-x64","platform":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","updater_key":"linux-x86_64"}]}'
+          elif [ "$MODE" = "macos-arm64-linux-x64" ]; then
+            MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"},{"id":"linux-x64","platform":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","updater_key":"linux-x86_64"}]}'
           else
             MATRIX='{"include":[{"id":"macos-arm64","platform":"macos-latest","target":"aarch64-apple-darwin","updater_key":"darwin-aarch64"},{"id":"macos-x64","platform":"macos-latest","target":"x86_64-apple-darwin","updater_key":"darwin-x86_64"},{"id":"windows-x64","platform":"windows-latest","target":"x86_64-pc-windows-msvc","updater_key":"windows-x86_64"},{"id":"linux-x64","platform":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","updater_key":"linux-x86_64"}]}'
           fi
