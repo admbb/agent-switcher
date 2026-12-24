@@ -37,6 +37,29 @@ pub struct QuotaClient {
     ua: String,
 }
 
+// Unified consumer accounts need this track header on project-scoped requests.
+fn with_consumer_track(request: reqwest::RequestBuilder, project_id: Option<&str>) -> reqwest::RequestBuilder {
+    if project_id == Some("aicode-consumers") {
+        request.header("x-aicode-account-track", "consumer")
+    } else {
+        request
+    }
+}
+
+#[cfg(test)]
+mod consumer_track_tests {
+    use super::with_consumer_track;
+
+    #[test]
+    fn header_is_scoped_to_consumer_project() {
+        let client = reqwest::Client::new();
+        for (project, expected) in [(Some("aicode-consumers"), true), (Some("enterprise-project"), false), (None, false)] {
+            let request = with_consumer_track(client.post("https://example.com"), project).build().unwrap();
+            assert_eq!(request.headers().get("x-aicode-account-track").is_some(), expected);
+        }
+    }
+}
+
 impl QuotaClient {
     pub fn new() -> Self {
         Self {
@@ -120,17 +143,15 @@ impl QuotaClient {
         let mut last_net_err: Option<String> = None;
 
         for endpoint in endpoints {
-            match self
+            let request = self
                 .client
                 .post(*endpoint)
                 .timeout(std::time::Duration::from_secs(15))
                 .bearer_auth(access_token)
                 .header(reqwest::header::USER_AGENT, &self.ua)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .json(body)
-                .send()
-                .await
-            {
+                .json(body);
+            match with_consumer_track(request, body.get("project").and_then(Value::as_str)).send().await {
                 Ok(res) => {
                     let status = res.status();
                     last_status = status;

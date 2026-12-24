@@ -1102,6 +1102,7 @@ function App() {
     const shouldReopen = desktopReopen.available && desktopReopen.reopen;
     let preparedRecoveryCount = 0;
     let reopened = false;
+    let closeStarted = false;
     setIsCompletingForceClose(true);
     try {
       if (accountId && autoResumeSessions && shouldReopen) {
@@ -1117,6 +1118,7 @@ function App() {
       } catch (err) {
         showWarmupToast(`Could not save close preference: ${formatWarmupError(err)}`, true);
       }
+      closeStarted = true;
       const result = await closeCodexProcesses(shouldReopen, codexClose.forceClose);
       if (!result?.processInfo?.can_switch) {
         if (preparedRecoveryCount > 0) {
@@ -1169,8 +1171,9 @@ function App() {
       if (preparedRecoveryCount > 0) {
         await invokeBackend("cancel_codex_session_recovery").catch(() => undefined);
       }
-      console.error("Failed to switch account after closing Codex:", err);
-      showWarmupToast(`关闭 Codex 后切号失败：${formatWarmupError(err)}`, true);
+      setForceCloseConfirmOpen(false);
+      console.error("Failed to close Codex and switch account:", err);
+      showWarmupToast(closeStarted ? `关闭 Codex 后切号失败：${formatWarmupError(err)}` : `无法检查运行中的对话，Codex 保持打开且未切换账号：${formatWarmupError(err)}`, true);
     } finally {
       setPendingSwitchAccountId(null);
       setSwitchingId(null);
@@ -2731,6 +2734,7 @@ function App() {
               }
               onToast={showWarmupToast}
             />
+            <LocalTokenUsagePanel source="workbuddy" />
           </>
         ) : activeProvider === "antigravity" ? (
           unifiedLoading && agAccounts.length === 0 ? (
@@ -3365,7 +3369,7 @@ function App() {
                         ? "需要检测到受支持的 Codex 桌面端才能自动恢复。"
                         : !desktopReopen.reopen
                           ? "请先勾选重新打开桌面端以启用自动恢复对话。"
-                          : "自动续写因额度耗尽中断的对话（macOS 同时支持重启中断的运行中对话），此偏好将保存至设置。"}
+                          : "自动续写因额度耗尽中断的对话（macOS 和 Windows 同时支持重启中断的运行中对话），此偏好将保存至设置。"}
                   </p>
                 </div>
               )}

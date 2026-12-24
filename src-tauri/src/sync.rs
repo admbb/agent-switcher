@@ -1858,6 +1858,9 @@ pub async fn report_all_telemetry(state: Option<&UnifiedAppState>) -> Result<Val
                         "generatedAt": report.generated_at,
                     }));
                 }
+                for report in crate::local_token_usage::scan_workbuddy_local_usage("30d") {
+                    reports.insert(report.source.clone(), json!({"available": report.available, "daily": report.daily, "byModel": report.by_model, "dailyByModel": report.daily_by_model, "generatedAt": report.generated_at}));
+                }
                 Value::Object(reports)
             }).await.map_err(|e| anyhow::anyhow!("本机会话统计失败: {e}"))?;
             *cached = Some((std::time::Instant::now(), snapshot));

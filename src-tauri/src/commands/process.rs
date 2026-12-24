@@ -281,6 +281,20 @@ pub(crate) fn recovery_process_targets() -> Result<Vec<u32>, String> {
 }
 
 #[cfg(windows)]
+pub(super) fn recovery_process_targets() -> Result<HashSet<u32>, String> {
+    let processes = read_windows_codex_processes().map_err(|error| error.to_string())?;
+    let (roots, _) = classify_windows_codex_processes(&processes);
+    let mut targets: HashSet<_> = roots.iter().copied().collect();
+    for root in roots {
+        windows_has_descendant_matching(root, &processes, |child| {
+            targets.insert(child.process_id);
+            false
+        });
+    }
+    Ok(targets)
+}
+
+#[cfg(windows)]
 fn expand_process_targets(root_pids: &[u32]) -> Vec<u32> {
     root_pids.to_vec()
 }

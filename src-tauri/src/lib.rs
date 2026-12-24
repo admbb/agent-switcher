@@ -129,6 +129,7 @@ pub fn run() {
             // Read-only local session token usage & unified subscription expiry
             local_token_usage::get_antigravity_local_token_usage,
             local_token_usage::get_codex_local_token_usage,
+            local_token_usage::get_workbuddy_local_token_usage,
             subscription_expiry::get_subscription_expiries,
             subscription_expiry::set_subscription_expiry,
             // LAN Docker sync, remote control & Home Assistant telemetry

@@ -1198,7 +1198,7 @@ export function SettingsModal({
             切号后自动恢复中断的对话
           </label>
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            开启桌面端重开后，自动续写近期因额度耗尽而中断的对话（macOS 同时支持重启中断的运行中对话）。
+            开启桌面端重开后，自动续写近期因额度耗尽而中断的对话（macOS 和 Windows 同时支持重启中断的运行中对话）。
           </p>
           <div className="border-t border-gray-100 dark:border-gray-800 pt-3">
             <p className="text-xs font-medium text-gray-700 dark:text-gray-300">开源致谢</p>

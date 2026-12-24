@@ -396,7 +396,7 @@ function sanitizeModelName(raw) {
 function sanitizeTokenUsage(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const result = {};
-  for (const name of ["codex", "antigravity"]) {
+  for (const name of ["codex", "antigravity", "workbuddy", "workbuddy-ai", "codebuddy-cli", "codebuddy-ide"]) {
     const report = raw[name];
     if (!report || typeof report !== "object") continue;
     const daily = Array.isArray(report.daily) ? report.daily.slice(-31).flatMap(point => {
@@ -691,7 +691,7 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
     };
   }
 
-  const agentKeys = ["antigravity", "codex"];
+  const agentKeys = ["antigravity", "codex", "workbuddy", "workbuddy-ai", "codebuddy-cli", "codebuddy-ide"];
   const agents = {};
   for (const agentKey of agentKeys) {
     agents[agentKey] = {
@@ -717,10 +717,7 @@ function buildAllDevicesUsageSummary(telemetry, { days = 7, onlineWindowSecs = 9
         totals: emptyTokenTotals(),
         agents: new Set(),
         deviceIds: new Set(),
-        byAgent: {
-          antigravity: emptyTokenTotals(),
-          codex: emptyTokenTotals(),
-        },
+        byAgent: Object.fromEntries(agentKeys.map(key => [key, emptyTokenTotals()])),
       });
     }
     const entry = modelAgg.get(name);

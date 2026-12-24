@@ -10,7 +10,7 @@
 //! 国内版与国际版**分开统计**（`workbuddy` / `workbuddy-ai` 两个 source），
 //! 不合并：两档位是不同账号体系，混算会让用量无法归因。
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -1082,12 +1082,16 @@ pub fn get_statistics(days: Option<i64>) -> Value {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let generated_at = crate::modules::config::now_ms();
     let range_days = match days {
+        Some(1) => Some(1),
         Some(7) => Some(7),
         Some(30) => Some(30),
         Some(90) => Some(90),
         _ => None,
     };
-    let cutoff = range_days.map(|value| generated_at - value * 86_400_000);
+    let cutoff = range_days.and_then(|value| {
+        let date = Local::now().date_naive() - chrono::Duration::days(value - 1);
+        Local.from_local_datetime(&date.and_hms_opt(0, 0, 0)?).earliest().map(|d| d.timestamp_millis())
+    });
     let ide_projects = ide_project_by_session();
     json!({
         "generatedAt": generated_at,

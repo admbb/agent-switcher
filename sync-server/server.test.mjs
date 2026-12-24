@@ -39,6 +39,25 @@ function makeEnvelope(label) {
   };
 }
 
+test("four WorkBuddy sources stay distinct in a ten day multi-device summary", async () => {
+  const ctx = await startTestServer();
+  const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };
+  const date = offset => { const d = new Date(); d.setDate(d.getDate() - offset); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
+  const totals = n => ({ inputTokens:n, outputTokens:0, thinkingTokens:0, cacheReadTokens:0, cacheWriteTokens:0, totalTokens:n });
+  const keys = ["workbuddy", "workbuddy-ai", "codebuddy-cli", "codebuddy-ide"];
+  try {
+    for (const deviceId of ["one", "two"]) {
+      const tokenUsage = Object.fromEntries(keys.map((key, i) => [key, { available:true, sessions:[{title:"private"}], daily:[{date:date(9), totals:totals(i+1)}, {date:date(10), totals:totals(100)}], dailyByModel:{[date(9)]: {model:totals(i+1)}} }]));
+      assert.equal((await fetch(ctx.baseUrl + "/api/v1/telemetry/report", {method:"POST", headers, body:JSON.stringify({deviceId, providers:{}, tokenUsage})})).status, 200);
+    }
+    const summary = await (await fetch(ctx.baseUrl + "/api/v1/usage/summary?days=10", {headers})).json();
+    assert.equal(summary.tokenUsage.totals.totalTokens, 20);
+    for (const [i, key] of keys.entries()) assert.equal(summary.tokenUsage.agents[key].totals.totalTokens, (i+1)*2);
+    assert.equal(summary.tokenUsage.models[0].totals.totalTokens, 20);
+    assert.ok(!JSON.stringify(summary).includes("private"));
+  } finally { await ctx.close(); }
+});
+
 test("token usage is stored per device and excludes session details", async () => {
   const ctx = await startTestServer();
   const headers = { Authorization: "Bearer test-secret-token-123", "Content-Type": "application/json" };

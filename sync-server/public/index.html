@@ -696,7 +696,7 @@
               <div class="card-title" id="tokenSummaryTitle">全部设备</div>
               <div class="row" style="gap:8px;flex-wrap:wrap">
                 <div id="tokenAgentFilters" class="row" style="gap:6px" role="group" aria-label="选择要显示的软件 Token"></div>
-                <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="30">30天</option></select>
+                <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="10">10天</option><option value="30">30天</option></select>
               </div>
             </div>
             <div id="tokenSummary"></div>
@@ -803,10 +803,14 @@
   <script>
     const TOKEN_KEY = "as_docker_sync_token";
     const THEME_KEY = "as_docker_theme";
-    const TOKEN_AGENTS_KEY = "as_docker_token_agents";
+    const TOKEN_AGENTS_KEY = "as_docker_token_agents_v2";
     const ALL_TOKEN_AGENTS = [
       { key: "antigravity", label: "Antigravity", color: "#6366f1" },
       { key: "codex", label: "Codex", color: "#10b981" },
+      { key: "workbuddy", label: "WorkBuddy 国内版", color: "#f59e0b" },
+      { key: "workbuddy-ai", label: "WorkBuddy 国际版", color: "#f97316" },
+      { key: "codebuddy-cli", label: "CodeBuddy CLI", color: "#ec4899" },
+      { key: "codebuddy-ide", label: "CodeBuddy IDE", color: "#06b6d4" },
     ];
     function loadTokenAgents() {
       try {
@@ -1463,7 +1467,7 @@
                     totals: emptyTotals(),
                     agents: new Set(),
                     deviceIds: new Set(),
-                    byAgent: { antigravity: emptyTotals(), codex: emptyTotals() },
+                    byAgent: Object.fromEntries(ALL_TOKEN_AGENTS.map(a => [a.key, emptyTotals()])),
                   });
                 }
                 const entry = modelMap.get(name);
@@ -1486,7 +1490,7 @@
                     totals: emptyTotals(),
                     agents: new Set(),
                     deviceIds: new Set(),
-                    byAgent: { antigravity: emptyTotals(), codex: emptyTotals() },
+                    byAgent: Object.fromEntries(ALL_TOKEN_AGENTS.map(a => [a.key, emptyTotals()])),
                   });
                 }
                 const entry = modelMap.get(name);
@@ -1679,8 +1683,8 @@
       </div>`;
 
       const footnote = isAll
-        ? `紫色 Antigravity · 绿色 Codex · 已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
-        : "紫色 Antigravity · 绿色 Codex · 当前仅查看单设备，切回「全部设备」可查看总用量";
+        ? `已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
+        : "当前仅查看单设备，切回「全部设备」可查看总用量";
 
       const dashboardHtml = `<div class="token-dashboard-grid">
         <div>${combinedCardHtml}${chartPanelHtml}</div>

@@ -3,7 +3,7 @@ import { invokeBackend } from "../lib/platform";
 import type { LocalTokenUsageReport, LocalUsagePreset } from "../types/localTokenUsage";
 
 interface LocalTokenUsagePanelProps {
-  source: "antigravity" | "codex";
+  source: "antigravity" | "codex" | "workbuddy";
 }
 
 type PanelTab = "trend" | "models" | "sessions";
@@ -26,17 +26,21 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 
   const isAg = source === "antigravity";
+  const isWb = source === "workbuddy";
+  const [wbSource, setWbSource] = useState("workbuddy");
+  const label = isAg ? "Antigravity" : isWb ? "WorkBuddy / CodeBuddy" : "Codex";
 
   const load = useCallback(
     async (targetPreset: LocalUsagePreset) => {
       setLoading(true);
       setError(null);
       try {
-        const cmd = isAg
+        const cmd = isWb ? "get_workbuddy_local_token_usage" : isAg
           ? "get_antigravity_local_token_usage"
           : "get_codex_local_token_usage";
         const data = await invokeBackend<LocalTokenUsageReport>(cmd, {
           preset: targetPreset,
+          ...(isWb ? { source: wbSource } : {}),
         });
         setReport(data);
       } catch (err) {
@@ -45,7 +49,7 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
         setLoading(false);
       }
     },
-    [isAg]
+    [isAg, isWb, wbSource]
   );
 
   useEffect(() => {
@@ -63,6 +67,8 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
   );
 
   const totals = report?.totals;
+  const inputIncludingCache = (totals?.inputTokens ?? 0) + (totals?.cacheReadTokens ?? 0);
+  const cacheHitRate = inputIncludingCache > 0 ? 100 * (totals?.cacheReadTokens ?? 0) / inputIncludingCache : 0;
   const outputPlusThinking = (totals?.outputTokens ?? 0) + (totals?.thinkingTokens ?? 0);
   const thinkingShare =
     outputPlusThinking > 0 ? ((totals?.thinkingTokens ?? 0) / outputPlusThinking) * 100 : 0;
@@ -70,18 +76,19 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
 
   return (
     <section
-      aria-label={isAg ? "Antigravity 本机会话 Token 用量" : "Codex 本机会话 Token 用量"}
+      aria-label={`${label} 本机会话 Token 用量`}
       className="mt-6 rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900"
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 pb-3 dark:border-gray-800">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-gray-900 dark:text-gray-100">
-            {isAg ? "Antigravity 本机会话 Token 用量" : "Codex 本机会话 Token 用量"}
+            {label} 本机会话 Token 用量
           </h2>
           <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-            {isAg ? "只读 ~/.gemini/antigravity" : "只读 ~/.codex/sessions"}
+            {isAg ? "只读 ~/.gemini/antigravity" : isWb ? "只读本机会话日志" : "只读 ~/.codex/sessions"}
           </span>
+          {isWb && <select aria-label="统计来源" value={wbSource} onChange={e => setWbSource(e.target.value)} className="rounded border border-gray-200 bg-transparent px-2 py-1 text-xs dark:border-gray-700"><option value="workbuddy">WorkBuddy 国内版</option><option value="workbuddy-ai">WorkBuddy 国际版</option><option value="codebuddy-cli">CodeBuddy CLI</option><option value="codebuddy-ide">CodeBuddy IDE</option></select>}
           {isAg && (
             <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
               严格区分 Thinking 与 Output
@@ -152,16 +159,16 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
         </div>
         <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/25">
           <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-            Output（纯输出）
+            {isWb ? "Output（输出）" : "Output（纯输出）"}
           </p>
           <p className="mt-1 text-base font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
             {formatTokenCompact(totals?.outputTokens ?? 0)}
           </p>
           <p className="mt-0.5 text-[10px] text-emerald-600/80 dark:text-emerald-400/80">
-            不含 Thinking
+            {isWb ? "包含可能的推理用量" : "不含 Thinking"}
           </p>
         </div>
-        <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 dark:border-amber-900/60 dark:bg-amber-950/25">
+        {!isWb && <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-2.5 dark:border-amber-900/60 dark:bg-amber-950/25">
           <p className="text-[11px] text-amber-700 dark:text-amber-300">
             {isAg ? "Thinking（思考）" : "Reasoning（推理）"}
           </p>
@@ -171,13 +178,13 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
           <p className="mt-0.5 text-[10px] text-amber-600/80 dark:text-amber-400/80">
             占生成 {thinkingShare.toFixed(1)}%
           </p>
-        </div>
+        </div>}
         <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-950/40">
           <p className="text-[11px] text-gray-500 dark:text-gray-400">缓存读取</p>
           <p className="mt-1 text-base font-bold tabular-nums text-gray-900 dark:text-gray-100">
             {formatTokenCompact(totals?.cacheReadTokens ?? 0)}
           </p>
-          <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">Cache Read</p>
+          <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-500">{isWb ? `命中率 ${cacheHitRate.toFixed(1)}%` : "Cache Read"}</p>
         </div>
         <div className="rounded-lg border border-gray-200 bg-gray-50/70 p-2.5 dark:border-gray-800 dark:bg-gray-950/40">
           <p className="text-[11px] text-gray-500 dark:text-gray-400">缓存写入</p>
@@ -189,7 +196,7 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
       </div>
 
       {/* Thinking vs Output Ratio Strip */}
-      {outputPlusThinking > 0 && (
+      {!isWb && outputPlusThinking > 0 && (
         <div className="mt-3 rounded-lg border border-gray-100 bg-gray-50/60 px-3 py-2 dark:border-gray-800 dark:bg-gray-950/30">
           <div className="mb-1 flex items-center justify-between text-[11px]">
             <span className="font-medium text-gray-700 dark:text-gray-300">
@@ -297,14 +304,13 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
                     <span className="tabular-nums text-[11px] text-gray-500 dark:text-gray-400">
                       Input {formatTokenCompact(hoveredPoint.totals.inputTokens)} · Output{" "}
                       {formatTokenCompact(hoveredPoint.totals.outputTokens)} ·{" "}
-                      {isAg ? "Thinking" : "Reasoning"}{" "}
-                      {formatTokenCompact(hoveredPoint.totals.thinkingTokens)} · Cache{" "}
+                      {!isWb && <>{isAg ? "Thinking" : "Reasoning"}{" "}{formatTokenCompact(hoveredPoint.totals.thinkingTokens)} · </>}Cache{" "}
                       {formatTokenCompact(hoveredPoint.totals.cacheReadTokens)}
                     </span>
                   </div>
                 ) : (
                   <span className="text-gray-500 dark:text-gray-400">
-                    悬停柱状图可查看当日 Input / Output / {isAg ? "Thinking" : "Reasoning"} / Cache 拆分。
+                    悬停柱状图可查看当日 Input / Output / {!isWb && `${isAg ? "Thinking" : "Reasoning"} / `}Cache 拆分。
                   </span>
                 )}
               </div>
@@ -323,9 +329,9 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
                     <th className="px-3 py-2 font-medium">模型</th>
                     <th className="px-3 py-2 text-right font-medium">Input</th>
                     <th className="px-3 py-2 text-right font-medium">Output</th>
-                    <th className="px-3 py-2 text-right font-medium">
+                    {!isWb && <th className="px-3 py-2 text-right font-medium">
                       {isAg ? "Thinking" : "Reasoning"}
-                    </th>
+                    </th>}
                     <th className="px-3 py-2 text-right font-medium">缓存读</th>
                     <th className="px-3 py-2 text-right font-medium">总 Token</th>
                     <th className="px-3 py-2 text-right font-medium">占比</th>
@@ -346,9 +352,9 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
                       <td className="px-3 py-2 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
                         {formatTokenCompact(row.totals.outputTokens)}
                       </td>
-                      <td className="px-3 py-2 text-right tabular-nums text-amber-700 dark:text-amber-300">
+                      {!isWb && <td className="px-3 py-2 text-right tabular-nums text-amber-700 dark:text-amber-300">
                         {formatTokenCompact(row.totals.thinkingTokens)}
-                      </td>
+                      </td>}
                       <td className="px-3 py-2 text-right tabular-nums text-gray-500 dark:text-gray-400">
                         {formatTokenCompact(row.totals.cacheReadTokens)}
                       </td>
@@ -377,9 +383,9 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
                   <th className="px-3 py-2 font-medium">主模型</th>
                   <th className="px-3 py-2 text-right font-medium">轮次</th>
                   <th className="px-3 py-2 text-right font-medium">Output</th>
-                  <th className="px-3 py-2 text-right font-medium">
+                  {!isWb && <th className="px-3 py-2 text-right font-medium">
                     {isAg ? "Thinking" : "Reasoning"}
-                  </th>
+                  </th>}
                   <th className="px-3 py-2 text-right font-medium">总 Token</th>
                 </tr>
               </thead>
@@ -404,9 +410,9 @@ export function LocalTokenUsagePanel({ source }: LocalTokenUsagePanelProps) {
                     <td className="px-3 py-1.5 text-right tabular-nums text-emerald-700 dark:text-emerald-300">
                       {formatTokenCompact(sess.totals.outputTokens)}
                     </td>
-                    <td className="px-3 py-1.5 text-right tabular-nums text-amber-700 dark:text-amber-300">
+                    {!isWb && <td className="px-3 py-1.5 text-right tabular-nums text-amber-700 dark:text-amber-300">
                       {formatTokenCompact(sess.totals.thinkingTokens)}
-                    </td>
+                    </td>}
                     <td className="px-3 py-1.5 text-right font-semibold tabular-nums text-gray-900 dark:text-gray-100">
                       {formatTokenCompact(sess.totals.totalTokens)}
                     </td>

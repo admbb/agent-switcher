@@ -894,6 +894,36 @@ pub fn scan_codex_local_usage(preset: &str) -> LocalTokenUsageReport {
     scan_codex_local_usage_in(&default_codex_home_dir(), preset)
 }
 
+fn wb_totals(v: &Value) -> LocalTokenTotals {
+    let n = |key| v.get(key).and_then(Value::as_u64).unwrap_or(0);
+    LocalTokenTotals { input_tokens: n("uncachedInput"), output_tokens: n("output"),
+        thinking_tokens: 0, cache_read_tokens: n("cacheRead"), cache_write_tokens: n("cacheWrite"), total_tokens: n("total") }
+}
+
+pub fn scan_workbuddy_local_usage(preset: &str) -> Vec<LocalTokenUsageReport> {
+    let days = match preset { "today" => Some(1), "7d" => Some(7), "30d" => Some(30), _ => None };
+    let stats = wb_switch_core::modules::token_stats::get_statistics(days);
+    let empty = Vec::new();
+    stats["sources"].as_array().unwrap_or(&empty).iter().map(|s| {
+        let array = |key: &str| s.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let num = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let string = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+        let totals = wb_totals(&s["summary"]);
+        let mut daily: Vec<_> = array("daily").iter().map(|v| LocalDailyTokenPoint { date: string(v, "key"), turn_count: num(v, "records"), totals: wb_totals(v) }).collect();
+        daily.sort_by(|a,b| a.date.cmp(&b.date));
+        let by_model = array("models").iter().map(|v| { let t = wb_totals(v); LocalModelTokenRow { model: string(v, "key"), turn_count: num(v, "records"), session_count: 0, share_percent: if totals.total_tokens > 0 { t.total_tokens as f64 * 100.0 / totals.total_tokens as f64 } else { 0.0 }, totals: t } }).collect();
+        let sessions: Vec<_> = array("sessions").iter().map(|v| LocalSessionTokenRow { session_id: string(v, "sessionId"), title: string(v, "sessionId"), workspace: string(v, "project"), primary_model: "—".into(), last_active_at: None, turn_count: num(v, "records"), totals: wb_totals(v) }).collect();
+        let mut daily_by_model: BTreeMap<String, BTreeMap<String, LocalTokenTotals>> = BTreeMap::new();
+        if let Some(models) = s["dailyByModel"].as_object() { for (model, points) in models { if let Some(points) = points.as_array() { for point in points { daily_by_model.entry(string(point, "key")).or_default().insert(model.clone(), wb_totals(point)); } } } }
+        LocalTokenUsageReport { source: string(s, "source"), data_dir: String::new(), available: num(s, "filesScanned") > 0, preset: preset.into(), range_start: daily.first().map(|d| d.date.clone()), range_end: daily.last().map(|d| d.date.clone()), generated_at: stats["generatedAt"].as_i64().unwrap_or_default(), session_count: sessions.len() as u64, turn_count: num(&s["summary"], "records"), totals, daily, by_model, daily_by_model, sessions, note: None }
+    }).collect()
+}
+
+#[tauri::command]
+pub async fn get_workbuddy_local_token_usage(preset: Option<String>, source: String) -> Result<LocalTokenUsageReport, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_workbuddy_local_usage(preset.as_deref().unwrap_or("30d")).into_iter().find(|r| r.source == source).ok_or_else(|| "未知统计来源".to_string())).await.map_err(|e| e.to_string())?
+}
+
 pub fn scan_codex_local_usage_in(codex_dir: &Path, preset: &str) -> LocalTokenUsageReport {
     let now_local = Local::now();
     let cutoff_ms = preset_cutoff_ms(preset, now_local);
@@ -1238,6 +1268,14 @@ pub async fn get_codex_local_token_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_totals_keep_cached_input_out_of_non_cached_input() {
+        let totals = wb_totals(&serde_json::json!({"input":100,"uncachedInput":60,"output":20,"cacheRead":40,"cacheWrite":5,"total":125}));
+        assert_eq!(totals.input_tokens, 60);
+        assert_eq!(totals.cache_read_tokens, 40);
+        assert_eq!(totals.total_tokens, 125);
+    }
 
     fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
         loop {
