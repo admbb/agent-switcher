@@ -608,6 +608,58 @@
         display: none;
       }
     }
+    /* Token dashboard: source colors and token-component colors are independent. */
+    #tokenSummary, .token-scope { font-variant-numeric: tabular-nums; }
+    .token-scope { gap:8px; min-width:0; }
+    .token-scope [hidden] { display:none; }
+    .token-filter-menu { position:relative; }
+    .token-filter-menu summary { cursor:pointer; list-style:none; white-space:nowrap; }
+    .token-filter-options { position:absolute; right:0; top:calc(100% + 6px); z-index:20; min-width:200px; padding:6px; border:1px solid var(--border); border-radius:10px; background:var(--card); box-shadow:0 12px 30px #0002; }
+    .token-filter-options label { display:flex; align-items:center; gap:8px; padding:7px; cursor:pointer; font-size:12px; }
+    .token-agent-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:10px; margin-bottom:12px; }
+    .token-source-card { grid-column:span 2; min-width:0; text-align:left; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:14px; font:inherit; cursor:pointer; }
+    .token-source-card:hover, .token-source-card:focus-visible { border-color:var(--source); }
+    .token-source-card.is-muted { opacity:.55; }
+    .token-source-card .token-breakdown { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    .token-source-card .source-head { display:flex; justify-content:space-between; align-items:start; gap:6px; font-size:12px; }
+    .source-total { display:block; font-size:22px; font-weight:800; margin-top:10px; }
+    .source-progress { display:block; height:5px; border-radius:9px; background:var(--muted); overflow:hidden; margin-top:9px; }
+    .source-progress span { display:block; height:100%; background:var(--source); }
+    .token-agent-grid[data-count="1"] .token-source-card { grid-column:span 6; }
+    .token-agent-grid[data-count="2"] .token-source-card { grid-column:span 3; }
+    .token-agent-grid[data-count="4"] { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .token-agent-grid[data-count="4"] .token-source-card { grid-column:span 1; }
+    .token-agent-grid[data-count="5"] .token-source-card:nth-child(n+4) { grid-column:span 3; }
+    .token-agent-grid[data-count="5"] .token-source-card:nth-child(n+4) .token-breakdown { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .token-agent-grid .token-source-card.last-1 { grid-column:span 6; }
+    .token-agent-grid .token-source-card.last-2 { grid-column:span 3; }
+    .token-dashboard-grid { grid-template-columns:minmax(0,7fr) minmax(0,5fr); align-items:stretch; }
+    .token-analysis-left { display:flex; flex-direction:column; gap:12px; min-width:0; }
+    .token-summary-box { background:#172033; color:#f8fafc; border-color:#27364d; }
+    .token-summary-box .token-breakdown { grid-template-columns:repeat(4,minmax(0,1fr)); border-color:#ffffff26; }
+    .token-summary-box .token-breakdown dt { color:#b5c3d7; }
+    .token-summary-box .token-share-bar { background:#ffffff24; }
+    .token-chart-panel { display:flex; flex:1; flex-direction:column; min-width:0; }
+    .token-chart-wrap { flex:1; min-height:220px; }
+    .token-yaxis, .token-plot { height:auto; min-height:220px; }
+    .token-plot { overflow:hidden; }
+    .token-xaxis { display:grid; gap:2px; margin:5px 0 0 46px; font-size:10px; color:var(--sub); text-align:center; }
+    .token-device-panel { display:flex; flex-direction:column; min-width:0; }
+    .usage-device-list { display:flex; flex-direction:column; gap:10px; }
+    .usage-device-row { padding:16px; }
+    .usage-device-list.dense .usage-device-row { padding:10px 14px; }
+    .usage-device-list.tighter .usage-device-row { padding:8px 12px; }
+    .usage-device-row.is-inactive { opacity:.58; border-style:dashed; }
+    .device-chips { display:flex; gap:6px; flex-wrap:wrap; }
+    .device-token-chip { display:inline-flex; align-items:center; gap:5px; border-radius:7px; padding:4px 6px; background:var(--muted); font-size:11px; }
+    .device-footer { margin-top:auto; padding-top:14px; border-top:1px solid var(--border); color:var(--sub); font-size:11px; }
+    .model-list { margin-top:14px; padding:14px; border:1px solid var(--border); border-radius:12px; grid-template-columns:minmax(0,1fr); min-width:0; }
+    .model-header, .model-header-right { min-width:0; max-width:100%; }
+    .model-filter-group { min-width:0; max-width:100%; overflow-x:auto; white-space:nowrap; }
+    .model-filter-btn { flex:none; }
+    .model-hbar-row, .model-hbar-axis-row { grid-template-columns:minmax(120px,170px) minmax(0,1fr) minmax(95px,125px); }
+    @media (max-width:900px) { .token-dashboard-grid { grid-template-columns:1fr; } .token-agent-grid[data-count] { grid-template-columns:repeat(2,minmax(0,1fr)); } .token-agent-grid[data-count] .token-source-card { grid-column:span 1; } .token-agent-grid[data-count="5"] .token-source-card:last-child { grid-column:span 2; } }
+    @media (max-width:600px) { .token-agent-grid[data-count] { grid-template-columns:1fr; } .token-agent-grid[data-count] .token-source-card, .token-agent-grid[data-count="5"] .token-source-card:last-child { grid-column:span 1; } .token-summary-box .token-breakdown { grid-template-columns:repeat(2,minmax(0,1fr)); } .model-header-right { width:100%; } .model-hbar-row { grid-template-columns:minmax(0,1fr) auto; } .model-hbar-axis-row { grid-template-columns:1fr; } }
   </style>
 </head>
 <body>
@@ -693,10 +745,10 @@
           <div id="usageSummary" class="grid usage-provider-grid"></div>
           <div class="section-divider">
             <div class="section-toolbar">
-              <div class="card-title" id="tokenSummaryTitle">全部设备</div>
+              <div class="row token-scope"><div class="card-title" id="tokenSummaryTitle">全部设备</div><button id="tokenBack" type="button" class="btn sm" hidden>← 返回全部设备</button><span id="tokenScopeBadge" class="badge"></span></div>
               <div class="row" style="gap:8px;flex-wrap:wrap">
                 <div id="tokenAgentFilters" class="row" style="gap:6px" role="group" aria-label="选择要显示的软件 Token"></div>
-                <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="10">10天</option><option value="30">30天</option></select>
+                <select id="tokenPeriod" class="inline-select" aria-label="Token 用量时间范围"><option value="1">今日</option><option value="7" selected>7天</option><option value="10">10天</option><option value="14">14天</option><option value="30">30天</option></select>
               </div>
             </div>
             <div id="tokenSummary"></div>
@@ -1164,8 +1216,15 @@
       const select = document.getElementById("tokenPeriod");
       const titleEl = document.getElementById("tokenSummaryTitle");
       if (titleEl) {
-        titleEl.textContent = isAll ? "全部设备" : "本机会话 Token 用量";
+        titleEl.textContent = isAll ? "全部设备" : (device?.deviceName || "单设备");
       }
+      const back = document.getElementById("tokenBack");
+      back.hidden = isAll;
+      back.onclick = () => { state.usageDevice = ALL_DEVICES_KEY; renderUsageSummary(); };
+      const scope = document.getElementById("tokenScopeBadge");
+      const scopedDevices = isAll ? allDevices : (device ? [device] : []);
+      const reportedCount = scopedDevices.filter(d => ALL_TOKEN_AGENTS.some(a => d.tokenUsage?.[a.key]?.available)).length;
+      scope.textContent = `汇总 ${reportedCount}/${scopedDevices.length} 台设备`;
       select.onchange = () => renderTokenSummary(device, allDevices, isAll);
       const container = document.getElementById("tokenSummary");
 
@@ -1178,10 +1237,12 @@
 
       const agentFiltersEl = document.getElementById("tokenAgentFilters");
       if (agentFiltersEl) {
-        agentFiltersEl.innerHTML = ALL_TOKEN_AGENTS.map(a => {
+        const controls = ALL_TOKEN_AGENTS.map(a => {
           const active = effectiveAgentKeys.includes(a.key);
+          if (ALL_TOKEN_AGENTS.length >= 5) return `<label><input type="checkbox" data-token-agent="${a.key}" ${active ? "checked" : ""}><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}</label>`;
           return `<button type="button" class="btn sm token-agent-toggle ${active ? "active" : ""}" data-token-agent="${a.key}" aria-pressed="${active ? "true" : "false"}"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}</button>`;
         }).join("");
+        agentFiltersEl.innerHTML = ALL_TOKEN_AGENTS.length >= 5 ? `<details class="token-filter-menu"><summary class="btn sm">${effectiveAgentKeys.length === ALL_TOKEN_AGENTS.length ? `客户端：全部 (${ALL_TOKEN_AGENTS.length})` : `已选 ${effectiveAgentKeys.length}/${ALL_TOKEN_AGENTS.length}`}</summary><div class="token-filter-options">${controls}</div></details>` : controls;
         agentFiltersEl.querySelectorAll("[data-token-agent]").forEach((btn) => {
           btn.onclick = () => {
             const key = btn.getAttribute("data-token-agent");
@@ -1190,6 +1251,7 @@
             let next;
             if (current.includes(key)) {
               if (current.length <= 1) {
+                if (btn.type === "checkbox") btn.checked = true;
                 showToast("至少保留一个软件");
                 return;
               }
@@ -1212,7 +1274,7 @@
       const addTotals = (dst, src) => {
         for (const k of bucketKeys) dst[k] += Number.isFinite(src?.[k]) ? src[k] : 0;
       };
-      const compact = n => Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(n);
+      const compact = n => `${(Number(n || 0) / (Math.abs(n) >= 1e8 ? 1e8 : 1e4)).toFixed(2)}${Math.abs(n) >= 1e8 ? "亿" : "万"}`;
 
       const days = Number(select.value);
       const date = new Date();
@@ -1227,7 +1289,7 @@
         return;
       }
 
-      const perAgent = agents.map(agent => {
+      const allPerAgent = ALL_TOKEN_AGENTS.map(agent => {
         const totals = emptyTotals();
         const dailyValues = new Array(dates.length).fill(0);
         let reportingDevices = 0;
@@ -1244,8 +1306,9 @@
         }
         return { ...agent, available: reportingDevices > 0, reportingDevices, totals, dailyValues };
       });
+      const perAgent = allPerAgent.filter(a => effectiveAgentKeys.includes(a.key));
 
-      const perDeviceRows = isAll ? allDevices.map(dev => {
+      const perDeviceRows = targetDevices.map(dev => {
         const totals = emptyTotals();
         const byAgent = {};
         let available = false;
@@ -1269,7 +1332,7 @@
         if (a.available !== b.available) return a.available ? -1 : 1;
         if (b.totals.totalTokens !== a.totals.totalTokens) return b.totals.totalTokens - a.totals.totalTokens;
         return String(a.device.deviceName || "").localeCompare(String(b.device.deviceName || ""), "zh-CN");
-      }) : [];
+      });
 
       const availableAgents = perAgent.filter(a => a.available);
       const missingAgents = perAgent.filter(a => !a.available);
@@ -1292,6 +1355,7 @@
         ? availableAgents.map(a => a.label).join(" + ")
         : "仅含 " + availableAgents.map(a => a.label).join(" + ") + " · " + missingAgents.map(a => a.label).join("、") + " 不可用";
       const reportingDeviceCount = isAll ? perDeviceRows.filter(r => r.available).length : 1;
+      scope.textContent = `汇总 ${reportingDeviceCount}/${scopedDevices.length} 台设备`;
       const unreportedNames = isAll
         ? perDeviceRows.filter(r => !r.available).map(r => r.device.deviceName)
         : [];
@@ -1319,126 +1383,69 @@
         return `<span style="display:inline-flex;align-items:center;gap:4px"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} ${pct.toFixed(1)}%</span>`;
       }).join("");
 
-      const legendHtml = `<div class="row" style="justify-content:space-between;gap:10px;margin-bottom:12px">
-        <div class="row" style="gap:10px;font-size:12px;font-variant-numeric:tabular-nums">
-          <span class="badge" style="color:var(--text);font-weight:700" title="${esc(combined.totalTokens.toLocaleString())}">${isAll ? "总计" : "合计"} ${esc(compact(combined.totalTokens))}</span>
-          ${scopeBadge}
-          ${perAgent.map(a => `<span style="display:inline-flex;align-items:center;gap:5px;color:var(--sub)"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} <b style="color:var(--text)" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</b>${isAll && a.available ? `<span style="font-size:10px">(${a.reportingDevices}台)</span>` : ""}</span>`).join("")}
-        </div>
-        <div class="row" style="gap:4px">
-          <button type="button" class="btn sm token-mode-btn ${stacked ? "active" : ""}" data-token-view="stacked">堆叠汇总</button>
-          <button type="button" class="btn sm token-mode-btn ${!stacked ? "active" : ""}" data-token-view="grouped">分项对比</button>
-        </div>
-      </div>`;
-
+      const axisStep = peak > 0 ? Math.pow(10, Math.floor(Math.log10(peak / 4))) : 1;
+      const rawStep = peak / 4 / axisStep;
+      const chartStep = (rawStep <= 1 ? 1 : rawStep <= 2 ? 2 : rawStep <= 5 ? 5 : 10) * axisStep;
+      const chartMax = Math.max(chartStep * 4, Math.ceil(peak / chartStep) * chartStep);
+      const chartTick = value => value === 0 ? "0" : value >= 1e8 ? `${Number((value / 1e8).toFixed(2))}亿` : value >= 1e4 ? `${Number((value / 1e4).toFixed(2))}万` : String(Math.round(value));
+      const lineMode = !stacked && availableAgents.length >= 5;
       const chartHtml = peak === 0
         ? '<div class="muted" style="padding:26px 0;text-align:center">所选时段暂无用量</div>'
         : `<div class="token-chart-wrap" aria-label="每日 Token 用量图">
-            <div class="token-yaxis"><span>${esc(compact(peak))}</span><span>${esc(compact(peak / 2))}</span><span>0</span></div>
+            <div class="token-yaxis">${[4,3,2,1,0].map(i => `<span>${esc(chartTick(chartMax * i / 4))}</span>`).join("")}</div>
             <div class="token-plot">
-              <div class="token-gridline" style="top:0"></div>
-              <div class="token-gridline" style="top:60px"></div>
-              <div class="token-gridline" style="top:119px"></div>
-              ${dayRows.map(({ day, vals, total }) => {
-                const title = [
-                  day,
-                  "合计 " + total.toLocaleString(),
-                  ...perAgent.map((a, idx) => a.label + " " + (a.available ? vals[idx].toLocaleString() : "不可用")),
-                ].join(" · ");
-                if (stacked) {
-                  const hPct = (total / peak) * 100;
-                  const segments = perAgent.map((a, idx) => {
-                    const v = vals[idx];
-                    if (!a.available || v <= 0 || total <= 0) return "";
-                    return `<div style="width:100%;height:${(v / total) * 100}%;background:${a.color}"></div>`;
-                  }).join("");
-                  return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}"><div class="token-bar-stack" style="height:${hPct}%;min-height:${total > 0 ? 1 : 0}px">${segments}</div></div>`;
-                }
-                return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}">${perAgent.map((a, idx) => {
-                  const v = vals[idx];
-                  return `<div style="width:35%;max-width:18px;height:${(v / peak) * 100}%;min-height:${v > 0 ? 1 : 0}px;background:${a.color};border-radius:3px 3px 0 0"></div>`;
-                }).join("")}</div>`;
+              ${[0,25,50,75,100].map(y => `<div class="token-gridline" style="top:${y}%"></div>`).join("")}
+              ${lineMode ? `<svg viewBox="0 0 1000 1000" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;overflow:visible" role="img" aria-label="各来源每日用量折线图">${perAgent.map((a, i) => `<polyline fill="none" stroke="${a.color}" stroke-width="3" vector-effect="non-scaling-stroke" points="${dayRows.map((row, j) => `${(j + .5) * 1000 / dayRows.length},${1000 - row.vals[i] / chartMax * 1000}`).join(" ")}"><title>${esc(a.label)}</title></polyline>`).join("")}</svg>${dayRows.map(({day, vals, total}) => `<div class="token-bar-col" role="img" aria-label="${esc([day, `合计 ${total.toLocaleString()}`, ...perAgent.map((a,i) => `${a.label} ${vals[i].toLocaleString()}`)].join(" · "))}" title="${esc([day, `合计 ${total.toLocaleString()}`, ...perAgent.map((a,i) => `${a.label} ${vals[i].toLocaleString()}`)].join(" · "))}"></div>`).join("")}` : dayRows.map(({ day, vals, total }) => {
+                const title = [day, "合计 " + total.toLocaleString(), ...perAgent.map((a, i) => `${a.label} ${a.available ? vals[i].toLocaleString() : "不可用"}`)].join(" · ");
+                if (stacked) return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}"><div class="token-bar-stack" style="height:${total / chartMax * 100}%;min-height:${total > 0 ? 1 : 0}px">${perAgent.map((a, i) => vals[i] > 0 && total > 0 ? `<div style="width:100%;height:${vals[i] / total * 100}%;background:${a.color}"></div>` : "").join("")}</div></div>`;
+                return `<div class="token-bar-col" role="img" aria-label="${esc(title)}" title="${esc(title)}">${perAgent.map((a, i) => `<div style="width:35%;max-width:18px;height:${vals[i] / chartMax * 100}%;min-height:${vals[i] > 0 ? 1 : 0}px;background:${a.color};border-radius:3px 3px 0 0"></div>`).join("")}</div>`;
               }).join("")}
             </div>
-          </div>
-          <div class="muted" style="display:flex;justify-content:space-between;margin-left:46px;font-size:11px;margin-top:4px"><span>${esc(dates[0])}</span><span>${esc(dates.at(-1))}</span></div>`;
+          </div><div class="token-xaxis" style="grid-template-columns:repeat(${dates.length},minmax(0,1fr))">${dates.map((day, i) => `<span>${dates.length <= 7 || i === 0 || i === dates.length - 1 || i % Math.ceil(dates.length / 7) === 0 ? esc(day.slice(5)) : ""}</span>`).join("")}</div>`;
 
-      const combinedCardHtml = `<div class="token-summary-box">
-        <div class="row" style="justify-content:space-between;align-items:center">
-          <div class="row" style="gap:8px">
-            <strong style="font-size:13px">${isAll ? "全部设备" : "合计（汇总）"}</strong>
-            <span class="badge">${esc(inclusionText)}</span>
-          </div>
-          <div class="row" style="gap:10px;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums">${shareLabels}</div>
-        </div>
+      const cachePct = combined.totalTokens > 0 ? combined.cacheReadTokens / combined.totalTokens * 100 : 0;
+      const breakdown = totals => [["输入", "inputTokens"], ["输出", "outputTokens"], ["缓存读取", "cacheReadTokens"], ["推理", "thinkingTokens"]].map(([label, key]) => `<div><dt>${label}</dt><dd title="${esc(totals[key].toLocaleString())}">${esc(compact(totals[key]))}</dd></div>`).join("");
+      const combinedCardHtml = `<div class="token-summary-box" title="缓存写入：${esc(combined.cacheWriteTokens.toLocaleString())}">
+        <div class="row" style="justify-content:space-between;gap:8px"><strong>全部来源总用量</strong><span style="font-size:11px;color:#cbd5e1">缓存占比 ${cachePct.toFixed(1)}% · ${availableAgents.length} 个客户端</span></div>
         <div class="token-hero-num" title="${esc(combined.totalTokens.toLocaleString())}">${esc(compact(combined.totalTokens))}</div>
-        ${shareMarkup}
-        <dl class="token-breakdown">
-          <div><dt>输入</dt><dd title="${esc(combined.inputTokens.toLocaleString())}">${esc(compact(combined.inputTokens))}</dd></div>
-          <div><dt>输出</dt><dd title="${esc(combined.outputTokens.toLocaleString())}">${esc(compact(combined.outputTokens))}</dd></div>
-          <div><dt>缓存读取</dt><dd title="${esc(combined.cacheReadTokens.toLocaleString())}">${esc(compact(combined.cacheReadTokens))}</dd></div>
-          <div><dt>缓存写入</dt><dd title="${esc(combined.cacheWriteTokens.toLocaleString())}">${esc(compact(combined.cacheWriteTokens))}</dd></div>
-          <div><dt>推理</dt><dd title="${esc(combined.thinkingTokens.toLocaleString())}">${esc(compact(combined.thinkingTokens))}</dd></div>
-        </dl>
+        ${shareMarkup}<div class="row" style="gap:10px;font-size:11px;color:#cbd5e1;margin-top:8px">${shareLabels}</div>
+        <dl class="token-breakdown">${breakdown(combined)}</dl>
       </div>`;
-
-      const chartPanelHtml = `<div class="token-panel" style="margin-top:10px">
-        <div class="row" style="justify-content:space-between">
-          <span style="font-size:12px;font-weight:700">每日趋势</span>
-          <span class="muted" style="font-size:11px">${days} 天</span>
-        </div>
+      const chartPanelHtml = `<div class="token-panel token-chart-panel">
+        <div class="row" style="justify-content:space-between;gap:8px"><strong>每日趋势</strong><div class="row" style="gap:4px"><button type="button" class="btn sm token-mode-btn ${stacked ? "active" : ""}" data-token-view="stacked">堆叠汇总</button><button type="button" class="btn sm token-mode-btn ${!stacked ? "active" : ""}" data-token-view="grouped">分项对比</button></div></div>
         ${chartHtml}
       </div>`;
+      const allSourcesTotal = allPerAgent.reduce((sum, a) => sum + a.totals.totalTokens, 0);
+      const perAgentHtml = `<div class="token-agent-grid" data-count="${allPerAgent.length}">${allPerAgent.map((a, index) => {
+        const pct = allSourcesTotal > 0 ? a.totals.totalTokens / allSourcesTotal * 100 : 0;
+        const selected = effectiveAgentKeys.includes(a.key);
+        const remainder = allPerAgent.length > 6 ? allPerAgent.length % 3 : 0;
+        const wideClass = remainder && index >= allPerAgent.length - remainder ? ` last-${remainder}` : "";
+        return `<button type="button" class="token-source-card ${selected ? "" : "is-muted"}${wideClass}" style="--source:${a.color}" data-source-focus="${a.key}" aria-pressed="${selected}">
+          <span class="source-head"><span><span class="token-dot" style="background:${a.color}"></span> <b>${esc(a.label)}</b> <span class="muted">${a.reportingDevices} 台</span></span><span class="badge">${pct.toFixed(1)}%</span></span>
+          <strong class="source-total" title="${esc(a.totals.totalTokens.toLocaleString())}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</strong>
+          <span class="source-progress"><span style="width:${pct}%"></span></span>
+          ${a.available ? `<dl class="token-breakdown">${breakdown(a.totals)}</dl>` : '<span class="muted">暂无设备上报</span>'}
+        </button>`;
+      }).join("")}</div>`;
 
-      const perAgentHtml = `<div class="token-agent-grid"${agents.length === 1 ? ' style="grid-template-columns:1fr"' : ""}>${perAgent.map(a => `<div class="acc-item" style="margin-bottom:0">
-        <div class="row" style="justify-content:space-between">
-          <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:700"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)}${isAll && a.available ? ` <span class="muted" style="font-weight:500">(${a.reportingDevices}台)</span>` : ""}</span>
-          <strong style="font-size:15px;font-variant-numeric:tabular-nums" title="${esc(a.available ? a.totals.totalTokens.toLocaleString() : "不可用")}">${a.available ? esc(compact(a.totals.totalTokens)) : "不可用"}</strong>
-        </div>
-        ${a.available ? `<dl class="token-breakdown">
-          <div><dt>输入</dt><dd title="${esc(a.totals.inputTokens.toLocaleString())}">${esc(compact(a.totals.inputTokens))}</dd></div>
-          <div><dt>输出</dt><dd title="${esc(a.totals.outputTokens.toLocaleString())}">${esc(compact(a.totals.outputTokens))}</dd></div>
-          <div><dt>缓存读取</dt><dd title="${esc(a.totals.cacheReadTokens.toLocaleString())}">${esc(compact(a.totals.cacheReadTokens))}</dd></div>
-          <div><dt>推理</dt><dd title="${esc(a.totals.thinkingTokens.toLocaleString())}">${esc(compact(a.totals.thinkingTokens))}</dd></div>
-        </dl>` : `<div class="muted" style="margin-top:8px">${isAll ? "暂无设备上报" : "本机数据不可用"}</div>`}
-      </div>`).join("")}</div>`;
-
-      const perDeviceHtml = isAll ? `<div class="usage-device-list">
-        <div class="row" style="justify-content:space-between">
-          <strong style="font-size:12px">各设备 Token 用量明细</strong>
-          <span class="muted" style="font-size:11px">点击设备可切换为单设备视图</span>
-        </div>
-        ${perDeviceRows.map(row => {
+      const count = perDeviceRows.length;
+      const perDeviceHtml = `<div class="token-panel token-device-panel">
+        <div class="row" style="justify-content:space-between;gap:8px"><strong>${isAll ? "各设备 Token 用量明细" : "当前设备 Token 用量"}</strong><span class="muted" style="font-size:11px">${isAll ? "点击在线设备查看" : "返回全部设备查看对比"}</span></div>
+        <div class="usage-device-list ${count >= 5 ? "tighter" : count === 4 ? "dense" : ""}">${perDeviceRows.map(row => {
           const total = row.totals.totalTokens;
-          const pct = combined.totalTokens > 0 ? (total / combined.totalTokens) * 100 : 0;
-          return `<button type="button" class="usage-device-row" data-usage-dev="${esc(row.device.deviceId)}">
-            <div class="usage-device-meta">
-              <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700">
-                <span class="dot ${row.device.online ? "ok" : ""}"></span>
-                <span>${esc(row.device.deviceName)}</span>
-                ${row.device.online ? "" : '<span class="badge">离线</span>'}
-                ${!row.available ? `<span class="badge warn">${row.reported ? "数据不可用" : "未上报"}</span>` : ""}
-              </span>
-              <span style="font-variant-numeric:tabular-nums">
-                ${row.available ? `<b title="${esc(total.toLocaleString())}">${esc(compact(total))}</b> <span class="muted">(${pct.toFixed(1)}%)</span>` : '<span class="muted">--</span>'}
-              </span>
-            </div>
-            ${row.available ? `<div class="usage-device-bar">
-              ${agents.map(a => {
-                const v = row.byAgent[a.key];
-                const segPct = combined.totalTokens > 0 && v?.available ? (v.totals.totalTokens / combined.totalTokens) * 100 : 0;
-                return `<div style="width:${segPct}%;background:${a.color};height:100%"></div>`;
-              }).join("")}
-            </div>
-            <div class="muted" style="font-size:11px;font-variant-numeric:tabular-nums;display:flex;gap:12px;flex-wrap:wrap">
-              ${agents.map(a => {
-                const v = row.byAgent[a.key];
-                return `<span>${esc(a.label)}：${v?.available ? esc(compact(v.totals.totalTokens)) : "不可用"}</span>`;
-              }).join("")}
-            </div>` : ""}
+          const pct = combined.totalTokens > 0 ? total / combined.totalTokens * 100 : 0;
+          const chips = agents.filter(a => row.byAgent[a.key]?.available && row.byAgent[a.key].totals.totalTokens > 0);
+          const shown = count >= 5 ? chips.slice(0, 3) : chips;
+          const input = row.totals.inputTokens + row.totals.cacheReadTokens;
+          return `<button type="button" class="usage-device-row ${!row.available || !row.device.online ? "is-inactive" : ""}" ${isAll && row.device.online ? `data-usage-dev="${esc(row.device.deviceId)}"` : "disabled"}>
+            <span class="usage-device-meta"><span><span class="dot ${row.device.online ? "ok" : ""}"></span> <b>${esc(row.device.deviceName)}</b> ${row.device.online ? "" : '<span class="badge">离线</span>'} ${!row.available ? `<span class="badge warn">${row.reported ? "数据不可用" : "未上报"}</span>` : ""}</span><span>${row.available ? `<b title="${esc(total.toLocaleString())}">${esc(compact(total))}</b> <span class="muted">${pct.toFixed(1)}%</span>` : "--"}</span></span>
+            ${row.available ? `<span class="usage-device-bar">${agents.map(a => `<span style="width:${total > 0 ? row.byAgent[a.key].totals.totalTokens / total * 100 : 0}%;background:${a.color}"></span>`).join("")}</span><span class="device-chips">${shown.map(a => `<span class="device-token-chip"><span class="token-dot" style="background:${a.color}"></span>${esc(a.label)} ${esc(compact(row.byAgent[a.key].totals.totalTokens))}</span>`).join("")}${chips.length > shown.length ? `<span class="device-token-chip" title="${esc(chips.slice(3).map(a => `${a.label}: ${compact(row.byAgent[a.key].totals.totalTokens)}`).join("\n"))}">+${chips.length - shown.length}端</span>` : ""}</span>${count <= 3 && row.device.online ? `<span class="muted" style="font-size:11px">输入 ${esc(compact(row.totals.inputTokens))}　输出 ${esc(compact(row.totals.outputTokens))}　缓存占比 ${input > 0 ? (row.totals.cacheReadTokens / input * 100).toFixed(1) : "0.0"}%</span>` : ""}` : ""}
           </button>`;
-        }).join("")}
-      </div>` : "";
+        }).join("")}</div>
+        <div class="device-footer">在线设备 ${scopedDevices.filter(d => d.online).length}/${scopedDevices.length} 台${isAll && perDeviceRows.find(r => r.available) ? ` · 主力设备 ${esc(perDeviceRows.find(r => r.available).device.deviceName)} (${combined.totalTokens > 0 ? (perDeviceRows.find(r => r.available).totals.totalTokens / combined.totalTokens * 100).toFixed(1) : "0.0"}%)` : ""}</div>
+      </div>`;
+
 
       // Model breakdown aggregation across selected device(s)
       const modelMap = new Map();
@@ -1505,7 +1512,9 @@
       }
 
       const allowedModelFilters = ["all", ...agents.map(a => a.key)];
-      const activeModelFilter = agents.length > 1 && allowedModelFilters.includes(state.modelFilter)
+      const effectiveMode = state.modelMeasure === "effective";
+      const modelValue = totals => effectiveMode ? totals.inputTokens + totals.outputTokens + totals.thinkingTokens : totals.totalTokens;
+      const activeModelFilter = allowedModelFilters.includes(state.modelFilter)
         ? state.modelFilter
         : "all";
       const allModelRows = Array.from(modelMap.values())
@@ -1516,19 +1525,17 @@
         }))
         .filter(item => activeModelFilter === "all" || item.agents.has(activeModelFilter))
         .sort((a, b) => {
-          if (b.displayTotals.totalTokens !== a.displayTotals.totalTokens) {
-            return b.displayTotals.totalTokens - a.displayTotals.totalTokens;
+          if (modelValue(b.displayTotals) !== modelValue(a.displayTotals)) {
+            return modelValue(b.displayTotals) - modelValue(a.displayTotals);
           }
           return a.model.localeCompare(b.model);
         });
 
-      const filteredModelTotal = allModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
-      const modelFilterButtons = agents.length > 1
-        ? [
+      const filteredModelTotal = allModelRows.reduce((s, r) => s + modelValue(r.displayTotals), 0);
+      const modelFilterButtons = [
             { key: "all", label: "全部模型" },
             ...agents.map(a => ({ key: a.key, label: a.label })),
-          ].map(opt => `<button type="button" class="model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${opt.label}</button>`).join("")
-        : "";
+          ].map(opt => `<button type="button" class="model-filter-btn ${activeModelFilter === opt.key ? "active" : ""}" data-model-filter="${opt.key}">${esc(opt.label)}</button>`).join("");
 
       const TOP_MODEL_LIMIT = 5;
       const hasOverflowModels = allModelRows.length > TOP_MODEL_LIMIT;
@@ -1536,18 +1543,18 @@
       const topModelRows = allModelRows.slice(0, TOP_MODEL_LIMIT);
       const restModelRows = allModelRows.slice(TOP_MODEL_LIMIT);
       const visibleModelRows = isExpandedModels ? allModelRows : topModelRows;
-      const topModelTotal = topModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
-      const restModelTotal = restModelRows.reduce((s, r) => s + r.displayTotals.totalTokens, 0);
+      const topModelTotal = topModelRows.reduce((s, r) => s + modelValue(r.displayTotals), 0);
+      const restModelTotal = restModelRows.reduce((s, r) => s + modelValue(r.displayTotals), 0);
       const topModelPct = filteredModelTotal > 0 ? (topModelTotal / filteredModelTotal) * 100 : 0;
       const restModelPct = filteredModelTotal > 0 ? (restModelTotal / filteredModelTotal) * 100 : 0;
 
       const hasCacheWrite = allModelRows.some(r => r.displayTotals.cacheWriteTokens > 0);
       const tokenSegments = [
-        { key: "cacheReadTokens", label: "缓存读", color: "#047857" },
-        { key: "inputTokens", label: "输入", color: "#3b82f6" },
-        { key: "outputTokens", label: "输出", color: "#8b5cf6" },
-        { key: "thinkingTokens", label: "推理", color: "#f59e0b" },
-        ...(hasCacheWrite ? [{ key: "cacheWriteTokens", label: "缓存写", color: "#64748b" }] : []),
+        ...(!effectiveMode ? [{ key: "cacheReadTokens", label: "缓存读", color: "#CBD5E1" }] : []),
+        { key: "inputTokens", label: "输入", color: "#2563EB" },
+        { key: "outputTokens", label: "输出", color: "#0D9488" },
+        { key: "thinkingTokens", label: "推理", color: "#D97706" },
+        ...(!effectiveMode && hasCacheWrite ? [{ key: "cacheWriteTokens", label: "缓存写", color: "#64748b" }] : []),
       ];
 
       const formatAxisTick = (val) => {
@@ -1584,7 +1591,7 @@
       const peakRowTotal = visibleModelRows.reduce((m, r) => {
         const tot = r.displayTotals;
         const segSum = tokenSegments.reduce((s, seg) => s + (Number.isFinite(tot[seg.key]) ? tot[seg.key] : 0), 0);
-        return Math.max(m, tot.totalTokens, segSum);
+        return Math.max(m, modelValue(tot), segSum);
       }, 0);
       const { axisMax, ticks } = computeHorizontalAxis(peakRowTotal);
 
@@ -1607,15 +1614,15 @@
           : `<div class="model-hbar-card" role="img" aria-label="模型分类横向堆叠条形图">
               ${visibleModelRows.map((row, idx) => {
                 const tot = row.displayTotals;
-                const pct = filteredModelTotal > 0 ? (tot.totalTokens / filteredModelTotal) * 100 : 0;
+                const pct = filteredModelTotal > 0 ? (modelValue(tot) / filteredModelTotal) * 100 : 0;
                 const segSum = tokenSegments.reduce((s, seg) => s + (Number.isFinite(tot[seg.key]) ? tot[seg.key] : 0), 0);
-                const rowTotal = Math.max(tot.totalTokens, segSum);
+                const rowTotal = Math.max(modelValue(tot), segSum);
                 const barWidthPct = axisMax > 0 && rowTotal > 0 ? Math.min(100, (rowTotal / axisMax) * 100) : 0;
                 const agentNames = row.agentsList.map(k => agents.find(a => a.key === k)?.label || k).join(" + ");
                 const rowTitleParts = [
                   `${idx + 1}. ${row.model} (${agentNames}${isAll ? ` · ${row.deviceIds.size}台` : ""})`,
-                  `合计：${tot.totalTokens.toLocaleString("zh-CN")} (${pct.toFixed(1)}%)`,
-                  ...tokenSegments.map(seg => `${seg.label}：${(tot[seg.key] || 0).toLocaleString("zh-CN")}`),
+                  `合计：${modelValue(tot).toLocaleString("zh-CN")} (${pct.toFixed(1)}%)`,
+                  ...[["缓存读","cacheReadTokens"],["输入","inputTokens"],["输出","outputTokens"],["推理","thinkingTokens"],["缓存写","cacheWriteTokens"]].map(([label,key]) => `${label}：${(tot[key] || 0).toLocaleString("zh-CN")}`),
                 ];
                 const gridHtml = ticks.map(t => {
                   const leftPct = (t / axisMax) * 100;
@@ -1639,7 +1646,7 @@
                     <div class="model-hbar-bar" style="width:${barWidthPct}%">${segsHtml}</div>
                   </div>
                   <div class="model-hbar-value">
-                    <strong>${esc(compact(tot.totalTokens))}</strong>
+                    <strong>${esc(compact(modelValue(tot)))}</strong>
                     <span class="pct">${pct.toFixed(1)}%</span>
                   </div>
                 </div>`;
@@ -1671,6 +1678,7 @@
             ${modelHintParts.length ? `<span class="badge">${esc(modelHintParts.join(" · "))}</span>` : ""}
           </div>
           <div class="model-header-right">
+            <div class="model-filter-group" role="group" aria-label="模型统计口径"><button type="button" class="model-filter-btn ${!effectiveMode ? "active" : ""}" data-model-measure="total">含缓存总量</button><button type="button" class="model-filter-btn ${effectiveMode ? "active" : ""}" data-model-measure="effective">仅有效消耗</button></div>
             ${modelFilterButtons ? `<div class="model-filter-group" role="tablist" aria-label="模型平台筛选">${modelFilterButtons}</div>` : ""}
             ${topScopeBadge}
           </div>
@@ -1683,17 +1691,26 @@
         ? `已累加全部已上报且可用设备的数据${unreportedNames.length ? `（未纳入：${esc(unreportedNames.join("、"))}）` : ""}`
         : "当前仅查看单设备，切回「全部设备」可查看总用量";
 
-      const dashboardHtml = `<div class="token-dashboard-grid">
-        <div>${combinedCardHtml}${chartPanelHtml}</div>
-        <div>${perAgentHtml}${perDeviceHtml}</div>
+      const dashboardHtml = `${perAgentHtml}<div class="token-dashboard-grid">
+        <div class="token-analysis-left">${combinedCardHtml}${chartPanelHtml}</div>
+        ${perDeviceHtml}
       </div>`;
 
-      container.innerHTML = legendHtml + dashboardHtml + modelsSectionHtml +
+      container.innerHTML = dashboardHtml + modelsSectionHtml +
         `<div class="token-footnote">${footnote}</div>`;
 
       container.querySelectorAll("[data-token-view]").forEach((btn) => {
         btn.onclick = () => {
           state.tokenView = btn.getAttribute("data-token-view") || "stacked";
+          renderTokenSummary(device, allDevices, isAll);
+        };
+      });
+      container.querySelectorAll("[data-source-focus]").forEach(btn => {
+        btn.onclick = () => {
+          const key = btn.getAttribute("data-source-focus");
+          state.tokenAgents = state.tokenAgents.length === 1 && state.tokenAgents[0] === key ? ALL_TOKEN_AGENTS.map(a => a.key) : [key];
+          state.modelFilter = "all";
+          try { localStorage.setItem(TOKEN_AGENTS_KEY, JSON.stringify(state.tokenAgents)); } catch {}
           renderTokenSummary(device, allDevices, isAll);
         };
       });
@@ -1704,6 +1721,7 @@
           renderTokenSummary(device, allDevices, isAll);
         };
       });
+      container.querySelectorAll("[data-model-measure]").forEach(btn => { btn.onclick = () => { state.modelMeasure = btn.getAttribute("data-model-measure"); renderTokenSummary(device, allDevices, isAll); }; });
       container.querySelectorAll("[data-model-toggle-expand]").forEach((btn) => {
         btn.onclick = () => {
           state.modelExpanded = !state.modelExpanded;
